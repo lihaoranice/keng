@@ -1,0 +1,13 @@
+# Build and temporary outputs
+/build/
+/tmp/
+*.su
+*.map
+
+# Editor and operating-system files
+.vscode/
+.idea/
+*.user
+*.uvguix.*
+.DS_Store
+Thumbs.db
