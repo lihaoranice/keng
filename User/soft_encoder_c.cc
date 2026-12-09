@@ -1,5 +1,6 @@
 #include "soft_encoder_c.hh"
 
+#include "application.hh"
 #include "main.h"
 #include "quadrature_decoder.hh"
 
@@ -129,5 +130,10 @@ namespace motor
 
 extern "C" void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
+    if (GPIO_Pin == IMU_INT1_Pin) {
+        application::imu_interrupt();
+        return;
+    }
+
     motor::SoftEncoderC::handle_exti(GPIO_Pin);
 }

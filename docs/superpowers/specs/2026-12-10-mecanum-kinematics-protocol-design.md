@@ -269,9 +269,10 @@ STA,1285,150,150,0,300,0,0,35,35,35,35,ERR:NONE,T:12345
 
 1. `ENCODER_LOST`：目标 RPM 绝对值大于 5、持续 300 ms 无编码器变化，立即停车；
 2. `CMD_TIMEOUT`：连续 500 ms 没有合法 `CMD`，立即停车；
-3. `IMU_ERROR`：IMU 不可用，仍允许运动，航向回退为轮速角速度；
-4. `KINEMATICS_LIMIT`：请求导致轮速饱和，目标按比例缩放；
-5. `NONE`：无错误。
+3. `CALIBRATION_REQUIRED`：机械尺寸无效或 IMU 静止零偏尚未完成，禁止运动；
+4. `IMU_ERROR`：IMU 不可用，仍允许运动，航向回退为轮速角速度；
+5. `KINEMATICS_LIMIT`：请求导致轮速饱和，目标按比例缩放；
+6. `NONE`：无错误。
 
 其他约束：
 

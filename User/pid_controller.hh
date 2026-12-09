@@ -28,7 +28,10 @@ namespace control
 
         void set_target(float target)
         {
-            target_ = target == target ? target : 0.0f;
+            const float sanitized_target = target == target ? target : 0.0f;
+            if (sanitized_target == target_) return;
+
+            target_ = sanitized_target;
             reset();
         }
 

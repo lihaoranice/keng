@@ -1,12 +1,24 @@
 #include "application.hh"
 
+#include "chassis_safety.hh"
 #include "hal/timer.hh"
+#include "heading_estimator.hh"
+#include "icm20948_hal_transport.hh"
+#include "imu_detection.hh"
 #include "motor_a_speed_controller.hh"
 #include "motor_b_speed_controller.hh"
 #include "motor_c_speed_controller.hh"
 #include "motor_d_speed_controller.hh"
+#include "mpu6050.hh"
+#include "oled_format.hh"
+#include "robot_config.hh"
+#include "serial_protocol.hh"
 #include "ssd1306_spi.hh"
+#include "uart_transport.hh"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace
@@ -17,7 +29,17 @@ namespace
         hal::gpio::PD<13>,
         hal::gpio::PD<14>>;
 
+    constexpr float Pi = 3.14159265358979323846f;
+    constexpr std::uint32_t ImuSamplePeriodMs = 20;
+    constexpr std::uint32_t ControlPeriodMs = 10;
+    constexpr std::uint32_t DisplayRefreshMs = 200;
+    constexpr std::uint32_t StatusPeriodMs = 200;
+    constexpr std::uint32_t CommandTimeoutMs = 500;
+
     Oled oled;
+    imu::Icm20948HalTransport imu_transport;
+    imu::Icm20948 icm20948(imu_transport);
+    imu::Mpu6050 mpu6050(imu_transport);
     motor::MotorA motor_a;
     motor::MotorB motor_b;
     motor::MotorC motor_c;
@@ -26,46 +48,368 @@ namespace
     motor::MotorBSpeedController speed_controller_b(motor_b);
     motor::MotorCSpeedController speed_controller_c(motor_c);
     motor::MotorDSpeedController speed_controller_d(motor_d);
-    std::uint32_t last_rpm_update = 0;
-    bool marker_on                = true;
+    heading::Estimator heading_estimator(
+        robot::ImuYawAxis,
+        robot::ImuYawSign,
+        50);
+    odometry::Estimator odometry_estimator(robot::Config);
+    serial::LineReceiver line_receiver;
 
-    void format_rpm(float rpm, char (&text)[7])
+    std::uint32_t last_display_update = 0;
+    std::uint32_t last_status_update = 0;
+    std::uint32_t last_imu_update = 0;
+    std::uint32_t last_control_update = 0;
+    std::uint32_t last_command_update = 0;
+    std::uint16_t last_command_sequence = 0;
+    bool sequence_valid = false;
+    bool gyro_ready = false;
+    bool controls_ready = false;
+    bool command_active = false;
+    bool command_timeout = false;
+    bool encoder_fault = false;
+    bool imu_fault = false;
+    bool kinematics_limited = false;
+    imu::DeviceType imu_device = imu::DeviceType::unknown;
+    chassis::Velocity body_target{};
+    chassis::WheelRpm active_wheel_target{};
+    safety::StallDetector stall_detector;
+
+    const imu::Sample &active_imu_sample()
     {
-        if (rpm != rpm) rpm = 0.0f;
-
-        const bool negative = rpm < 0.0f;
-        if (negative) rpm = -rpm;
-        if (rpm > 99.994f) rpm = 99.994f;
-
-        const auto hundredths =
-            static_cast<std::uint32_t>(rpm * 100.0f + 0.5f);
-        const auto whole    = hundredths / 100;
-        const auto fraction = hundredths % 100;
-
-        text[0] = negative ? '-' : ' ';
-        text[1] = static_cast<char>('0' + whole / 10);
-        text[2] = static_cast<char>('0' + whole % 10);
-        text[3] = '.';
-        text[4] = static_cast<char>('0' + fraction / 10);
-        text[5] = static_cast<char>('0' + fraction % 10);
-        text[6] = '\0';
+        return imu_device == imu::DeviceType::mpu6050
+                   ? mpu6050.sample()
+                   : icm20948.sample();
     }
 
-    void draw_rpm_line(std::int16_t y, const char *label, float rpm)
+    const imu::RawSample &active_imu_raw_sample()
     {
-        char text[7];
-        format_rpm(rpm, text);
+        return imu_device == imu::DeviceType::mpu6050
+                   ? mpu6050.raw_sample()
+                   : icm20948.raw_sample();
+    }
 
-        oled.fill_rect(0, y, 128, 8, false);
+    imu::UpdateStatus update_active_imu()
+    {
+        return imu_device == imu::DeviceType::mpu6050
+                   ? mpu6050.update()
+                   : icm20948.update();
+    }
+
+    bool finite_velocity(const chassis::Velocity &velocity)
+    {
+        return std::isfinite(velocity.vx_mm_s) &&
+               std::isfinite(velocity.vy_mm_s) &&
+               std::isfinite(velocity.wz_rad_s);
+    }
+
+    bool motion_configuration_ready()
+    {
+        return controls_ready &&
+               chassis::valid_config(robot::Config) &&
+               !encoder_fault &&
+               !(gyro_ready && !heading_estimator.bias_ready());
+    }
+
+    void stop_controllers()
+    {
+        speed_controller_a.stop();
+        speed_controller_b.stop();
+        speed_controller_c.stop();
+        speed_controller_d.stop();
+    }
+
+    void halt_motion()
+    {
+        command_active = false;
+        body_target = {};
+        active_wheel_target = {};
+        stall_detector.reset();
+        stop_controllers();
+    }
+
+    void set_controller_targets(const chassis::WheelRpm &wheels)
+    {
+        speed_controller_a.set_target_rpm(
+            wheels.a_rpm * robot::MotorSign[0]);
+        speed_controller_b.set_target_rpm(
+            wheels.b_rpm * robot::MotorSign[1]);
+        speed_controller_c.set_target_rpm(
+            wheels.c_rpm * robot::MotorSign[2]);
+        speed_controller_d.set_target_rpm(
+            wheels.d_rpm * robot::MotorSign[3]);
+    }
+
+    chassis::WheelRpm measured_wheel_rpm()
+    {
+        return {
+            speed_controller_a.speed_rpm(),
+            speed_controller_b.speed_rpm(),
+            speed_controller_c.speed_rpm(),
+            speed_controller_d.speed_rpm(),
+        };
+    }
+
+    bool sequence_is_newer(std::uint16_t sequence)
+    {
+        if (!sequence_valid) return true;
+        return static_cast<std::int16_t>(
+                   static_cast<std::uint16_t>(sequence - last_command_sequence)) >
+               0;
+    }
+
+    void remember_command(std::uint16_t sequence)
+    {
+        last_command_sequence = sequence;
+        sequence_valid = true;
+    }
+
+    void handle_command(const serial::Command &command, std::uint32_t now)
+    {
+        if (command.kind == serial::CommandKind::stop) {
+            remember_command(command.sequence);
+            command_timeout = false;
+            halt_motion();
+            return;
+        }
+
+        if (command.kind == serial::CommandKind::origin) {
+            remember_command(command.sequence);
+            command_timeout = false;
+            halt_motion();
+            odometry_estimator.set_pose({
+                command.x_mm,
+                command.y_mm,
+                command.yaw_deci_deg,
+            });
+            heading_estimator.reset();
+            return;
+        }
+
+        if (!sequence_is_newer(command.sequence)) return;
+
+        remember_command(command.sequence);
+        last_command_update = now;
+        command_timeout = false;
+
+        if (!motion_configuration_ready()) {
+            halt_motion();
+            return;
+        }
+
+        body_target = {
+            static_cast<float>(command.vx_mm_s),
+            static_cast<float>(command.vy_mm_s),
+            static_cast<float>(command.wz_deci_deg_s) *
+                0.1f * Pi / 180.0f,
+        };
+        command_active = true;
+    }
+
+    void process_serial_input(std::uint32_t now)
+    {
+        char line[serial::MaxLineLength + 1]{};
+        std::size_t length = 0;
+        std::uint8_t byte = 0;
+
+        while (uart_transport::read(byte)) {
+            if (!line_receiver.push(
+                    byte,
+                    line,
+                    serial::MaxLineLength,
+                    &length)) {
+                continue;
+            }
+
+            line[length] = '\0';
+            serial::Command command{};
+            if (serial::parse_command(line, command)) {
+                handle_command(command, now);
+            }
+        }
+    }
+
+    void update_imu(std::uint32_t now)
+    {
+        if (!gyro_ready || now - last_imu_update < ImuSamplePeriodMs) return;
+
+        const std::uint32_t elapsed_ms = now - last_imu_update;
+        last_imu_update = now;
+        if (update_active_imu() != imu::UpdateStatus::Ready) {
+            gyro_ready = false;
+            imu_fault = true;
+            return;
+        }
+
+        if (!heading_estimator.bias_ready()) {
+            heading_estimator.add_bias_sample(active_imu_sample());
+            if (heading_estimator.bias_ready()) {
+                heading_estimator.reset();
+            }
+            return;
+        }
+
+        heading_estimator.update(
+            active_imu_sample(),
+            static_cast<float>(elapsed_ms) / 1000.0f);
+    }
+
+    void update_stall_detection(
+        const chassis::WheelRpm &measured,
+        float dt_ms)
+    {
+        if (!encoder_fault &&
+            stall_detector.update(
+                active_wheel_target,
+                measured,
+                dt_ms)) {
+            encoder_fault = true;
+            command_timeout = false;
+            halt_motion();
+        }
+    }
+
+    void update_control(std::uint32_t now)
+    {
+        if (now - last_control_update < ControlPeriodMs) return;
+
+        const std::uint32_t elapsed_ms = now - last_control_update;
+        last_control_update = now;
+
+        if (safety::command_timed_out(
+                command_active,
+                now,
+                last_command_update,
+                CommandTimeoutMs)) {
+            command_timeout = true;
+            halt_motion();
+        }
+
+        if (command_active && !motion_configuration_ready()) {
+            halt_motion();
+        }
+
+        if (command_active) {
+            bool saturated = false;
+            active_wheel_target = chassis::inverse(
+                body_target,
+                robot::Config,
+                &saturated);
+            kinematics_limited = saturated;
+            set_controller_targets(active_wheel_target);
+        } else {
+            kinematics_limited = false;
+        }
+
+        speed_controller_a.update();
+        speed_controller_b.update();
+        speed_controller_c.update();
+        speed_controller_d.update();
+
+        const auto measured = measured_wheel_rpm();
+        odometry_estimator.update(
+            chassis::forward(measured, robot::Config),
+            heading_estimator.yaw_rate_rad_s(),
+            gyro_ready && heading_estimator.bias_ready(),
+            static_cast<float>(elapsed_ms) / 1000.0f);
+
+        update_stall_detection(
+            measured,
+            static_cast<float>(elapsed_ms));
+    }
+
+    serial::ErrorCode active_error()
+    {
+        if (encoder_fault) return serial::ErrorCode::encoder_lost;
+        if (command_timeout) return serial::ErrorCode::command_timeout;
+        if (!chassis::valid_config(robot::Config) ||
+            (gyro_ready && !heading_estimator.bias_ready())) {
+            return serial::ErrorCode::calibration_required;
+        }
+        if (imu_fault) return serial::ErrorCode::imu_error;
+        if (kinematics_limited) return serial::ErrorCode::kinematics_limit;
+        return serial::ErrorCode::none;
+    }
+
+    void publish_status(std::uint32_t now)
+    {
+        if (now - last_status_update < StatusPeriodMs) return;
+        last_status_update = now;
+
+        serial::Status status{};
+        status.sequence = last_command_sequence;
+        status.pose = odometry_estimator.pose();
+        status.velocity = odometry_estimator.velocity();
+        status.wheel_rpm = measured_wheel_rpm();
+        status.error = active_error();
+        status.tick_ms = now;
+
+        char output[serial::MaxLineLength + 1]{};
+        const std::size_t length = serial::format_status(
+            status,
+            output,
+            sizeof(output));
+        if (length > 0) {
+            (void)uart_transport::transmit(output, length);
+        }
+    }
+
+    void draw_motor_pair(
+        std::int16_t y,
+        char left_label,
+        float left_rpm,
+        char right_label,
+        float right_rpm)
+    {
+        char left_text[7]{};
+        char right_text[7]{};
+        display::format_rpm(left_rpm, left_text);
+        display::format_rpm(right_rpm, right_text);
+
+        const char left_label_text[] = {left_label, '\0'};
+        const char right_label_text[] = {right_label, '\0'};
+        oled.draw_string(0, y, left_label_text, true);
+        oled.draw_string(6, y, left_text, true);
+        oled.draw_string(54, y, right_label_text, true);
+        oled.draw_string(60, y, right_text, true);
+    }
+
+    void draw_gyro_line(
+        std::int16_t y,
+        const char *label,
+        float degrees_per_second)
+    {
+        char text[7]{};
+        display::format_gyro(degrees_per_second, text);
         oled.draw_string(0, y, label, true);
-        oled.draw_string(24, y, text, true);
+        oled.draw_string(12, y, text, true);
     }
 
-    void draw_rpm_values()
+    void draw_display()
     {
-        draw_rpm_line(16, "RPM", speed_controller_a.speed_rpm());
-        draw_rpm_line(32, "TGT", speed_controller_a.target_rpm());
-        oled.draw_pixel(120, 48, marker_on);
+        const imu::Sample &imu_data = active_imu_sample();
+
+        oled.clear();
+        oled.draw_string(0, 0, "MOTORS RPM", true);
+        draw_motor_pair(
+            8,
+            'A',
+            speed_controller_a.speed_rpm(),
+            'B',
+            speed_controller_b.speed_rpm());
+        draw_motor_pair(
+            16,
+            'C',
+            speed_controller_c.speed_rpm(),
+            'D',
+            speed_controller_d.speed_rpm());
+
+        oled.draw_string(0, 24, "GYRO deg/s", true);
+        draw_gyro_line(32, "X", imu_data.gyro_dps.x);
+        draw_gyro_line(40, "Y", imu_data.gyro_dps.y);
+        draw_gyro_line(48, "Z", imu_data.gyro_dps.z);
+
+        oled.draw_string(0, 56, controls_ready ? "ENC OK" : "ENC ERR", true);
+        oled.draw_string(54, 56, gyro_ready ? "IMU OK" : "IMU ERR", true);
         oled.display();
     }
 } // namespace
@@ -75,12 +419,27 @@ namespace application
     void init()
     {
         oled.init();
+        const imu::DeviceDetection detection = imu::detect_device(imu_transport);
+        imu_device = detection.device;
+
+        auto init_status = imu::InitStatus::CommunicationError;
+        if (detection.communicated) {
+            if (imu_device == imu::DeviceType::mpu6050) {
+                init_status = mpu6050.init();
+            } else if (imu_device == imu::DeviceType::icm20948) {
+                init_status = icm20948.init();
+            } else {
+                init_status = imu::InitStatus::UnexpectedDevice;
+            }
+        }
+        gyro_ready = init_status == imu::InitStatus::Ready;
+        imu_fault = !gyro_ready;
 
         const auto status_a = speed_controller_a.init();
         const auto status_b = speed_controller_b.init();
         const auto status_c = speed_controller_c.init();
         const auto status_d = speed_controller_d.init();
-        const bool controls_ready =
+        controls_ready =
             status_a == hal::Status::Ready &&
             status_b == hal::Status::Ready &&
             status_c == hal::Status::Ready &&
@@ -94,10 +453,14 @@ namespace application
             speed_controller_c.set_gains(0.10f, 0.10f, 0.0f);
             speed_controller_d.set_gains(0.10f, 0.10f, 0.0f);
 
-            speed_controller_a.set_encoder_inverted(true);
-            speed_controller_b.set_encoder_inverted(false);
-            speed_controller_c.set_encoder_inverted(false);
-            speed_controller_d.set_encoder_inverted(false);
+            speed_controller_a.set_encoder_inverted(
+                robot::EncoderSign[0] < 0.0f);
+            speed_controller_b.set_encoder_inverted(
+                robot::EncoderSign[1] < 0.0f);
+            speed_controller_c.set_encoder_inverted(
+                robot::EncoderSign[2] < 0.0f);
+            speed_controller_d.set_encoder_inverted(
+                robot::EncoderSign[3] < 0.0f);
 
             speed_controller_a.set_target_rpm(0.0f);
             speed_controller_b.set_target_rpm(0.0f);
@@ -105,34 +468,99 @@ namespace application
             speed_controller_d.set_target_rpm(0.0f);
         }
 
-        oled.draw_string(0, 0, "MOTOR A RPM", true);
-        oled.draw_string(
-            0,
-            48,
-            controls_ready ? "ENC READY" : "ENC ERROR",
-            true);
-        draw_rpm_values();
+        command_active = false;
+        body_target = {};
+        active_wheel_target = {};
+        stall_detector.reset();
+        line_receiver.reset();
 
-        last_rpm_update = HAL_GetTick();
+        const std::uint32_t now = HAL_GetTick();
+        last_display_update = now;
+        last_status_update = now;
+        last_imu_update = now;
+        last_control_update = now;
+        last_command_update = now;
+
+        uart_transport::init();
+        draw_display();
     }
 
     void loop()
     {
-        speed_controller_a.update();
-        speed_controller_b.update();
-        speed_controller_c.update();
-        speed_controller_d.update();
+        process_serial_input(HAL_GetTick());
 
-        const auto now = HAL_GetTick();
-        if (now - last_rpm_update < 200) return;
+        const std::uint32_t now = HAL_GetTick();
+        update_imu(now);
+        update_control(now);
 
-        last_rpm_update = now;
-        marker_on = !marker_on;
-        draw_rpm_values();
+        if (now - last_display_update >= DisplayRefreshMs) {
+            last_display_update = now;
+            draw_display();
+        }
+
+        publish_status(now);
+    }
+
+    void set_body_velocity(const BodyVelocity &velocity)
+    {
+        if (!finite_velocity(velocity) || !motion_configuration_ready()) {
+            halt_motion();
+            return;
+        }
+
+        const float max_yaw_rad_s =
+            static_cast<float>(robot::MaxYawDeciDegS) *
+            0.1f * Pi / 180.0f;
+        body_target = {
+            std::clamp(
+                velocity.vx_mm_s,
+                -robot::MaxLinearMmS,
+                robot::MaxLinearMmS),
+            std::clamp(
+                velocity.vy_mm_s,
+                -robot::MaxLinearMmS,
+                robot::MaxLinearMmS),
+            std::clamp(
+                velocity.wz_rad_s,
+                -max_yaw_rad_s,
+                max_yaw_rad_s),
+        };
+        last_command_update = HAL_GetTick();
+        command_timeout = false;
+        command_active = true;
+    }
+
+    void stop_chassis()
+    {
+        command_timeout = false;
+        halt_motion();
+    }
+
+    void set_pose(
+        std::int32_t x_mm,
+        std::int32_t y_mm,
+        std::int16_t yaw_deci_deg)
+    {
+        odometry_estimator.set_pose({x_mm, y_mm, yaw_deci_deg});
+        heading_estimator.reset();
+    }
+
+    odometry::Pose pose()
+    {
+        return odometry_estimator.pose();
+    }
+
+    BodyVelocity actual_body_velocity()
+    {
+        return odometry_estimator.velocity();
     }
 
     void set_wheel_rpm(MotorId motor, float rpm)
     {
+        command_active = false;
+        body_target = {};
+        active_wheel_target = {};
+        stall_detector.reset();
         switch (motor) {
         case MotorId::A:
             speed_controller_a.set_target_rpm(rpm);
@@ -151,10 +579,29 @@ namespace application
 
     void stop_all_motors()
     {
-        speed_controller_a.stop();
-        speed_controller_b.stop();
-        speed_controller_c.stop();
-        speed_controller_d.stop();
+        halt_motion();
+    }
+
+    void imu_interrupt()
+    {
+        if (imu_device == imu::DeviceType::icm20948) {
+            icm20948.notify_data_ready();
+        }
+    }
+
+    bool imu_ready()
+    {
+        return gyro_ready;
+    }
+
+    const imu::Sample &imu_sample()
+    {
+        return active_imu_sample();
+    }
+
+    const imu::RawSample &imu_raw_sample()
+    {
+        return active_imu_raw_sample();
     }
 } // namespace application
 

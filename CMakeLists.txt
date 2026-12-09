@@ -52,8 +52,17 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     User/application.cc
+    User/chassis_safety.cc
+    User/heading_estimator.cc
+    User/icm20948.cc
+    User/icm20948_hal_transport.cc
+    User/mecanum_kinematics.cc
+    User/mpu6050.cc
+    User/odometry.cc
+    User/serial_protocol.cc
     User/soft_encoder_c.cc
     User/ssd1306_spi.cc
+    User/uart_transport.cc
 )
 
 # Add include paths

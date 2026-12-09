@@ -1,327 +1,254 @@
 # keng
 
-基于 STM32F407VET6 的四轮电机控制固件，包含四路电机 PWM、编码器测速、
-闭环速度控制和 SSD1306 OLED 状态显示。
+基于 STM32F407VET6 的 X 型四轮麦轮底盘固件，包含：
 
-本文档同时面向：
+- 四路 AT8236 电机 PWM 与编码器闭环；
+- 麦轮正/逆运动学；
+- 编码器平移与 IMU 航向融合的局部里程计；
+- USART3 车体速度控制与周期遥测；
+- SSD1306 OLED 状态显示。
 
-- 嵌入式与电机控制开发人员
-- 视觉、导航和上位机开发人员
-- 负责整车接线、标定和联调的测试人员
-
-> **当前状态（2026-11-29）**
+> **当前状态（2026-12-10）**
 >
-> 四路电机闭环控制已经实现并通过 Debug/Release 编译验证。
+> 固件已实现 `CMD` 车体速度控制、`STOP`、`ORIGIN`、`STA` 遥测、
+> 500 ms 通信超时停车、X 型麦轮运动学和局部位姿。
 >
-> 当前固件**尚未实现 USART/蓝牙命令解析和遥测发送**。视觉与导航组现在
-> 可以按照本文约定准备数据模型和协议，但不能直接向当前固件发送串口速度
-> 命令。接入串口协议仍需要新增板端收发代码。
+> 机械尺寸 `R/Lx/Ly` 尚未实测，当前配置为零，因此非零运动命令会返回
+> `ERR:CALIBRATION_REQUIRED`，电机保持停止。完成 `User/robot_config.hh`
+> 尺寸和方向标定后才能进行实车运动测试。
 
 ## 1. 系统概览
 
 ```text
 视觉 / 导航上位机
-        │
-        │ 规划中的 USART 协议
-        │ 目标轮速、停止、遥测
+        │ USART3：CMD vx/vy/ωz、STOP、ORIGIN
         ▼
 STM32F407VET6
         │
-        ├── Motor A：AT8236 + PWM + 编码器闭环
-        ├── Motor B：AT8236 + PWM + 编码器闭环
-        ├── Motor C：AT8236 + PWM + 软件正交编码器
-        ├── Motor D：AT8236 + PWM + 编码器闭环
-        └── SSD1306 OLED：显示 Motor A 实测/目标 RPM 和编码器状态
+        ├── X 型麦轮逆运动学
+        ├── A/B/C/D 独立速度 PID
+        ├── 编码器实测 RPM
+        ├── X 型麦轮正运动学
+        ├── IMU 航向 + 编码器平移里程计
+        └── USART3：STA 实际速度、四轮 RPM、x/y/yaw
 ```
 
-主控当前负责每个轮子的速度闭环。运动学分解、路径规划和视觉决策由上位机
-或其他应用层完成，不在当前固件范围内。
+控制板负责麦轮运动学、四轮速度闭环和局部里程计。路径规划、视觉定位和
+任务决策由上位机负责。
 
-## 2. 硬件配置
+## 2. 硬件
 
 | 项目 | 配置 |
 |---|---|
 | MCU | STM32F407VET6，LQFP-100 |
 | 主频 | 168 MHz |
 | 电机驱动 | 4 × AT8236 |
-| 电机控制方式 | 正负 PWM 油门 + 编码器闭环 |
-| 调试与烧录 | J-Link，SWD |
+| 编码器 | A/B/D 硬件编码器，C EXTI 软件四倍频 |
 | 本地显示 | 128 × 64 SSD1306，四线软件 SPI |
-| 电机电源与逻辑参考 | 以整车原理图和实际接线为准 |
+| 上位机串口 | USART3 + CH9102F |
+| 串口参数 | 115200，8 数据位，无校验，1 停止位 |
+| 调试与烧录 | J-Link，SWD |
 
-完整的板级引脚说明见 [引脚定义.md](./引脚定义.md)。
+电机和编码器引脚见 [引脚定义.md](./引脚定义.md)。
 
-## 3. 电机编号和硬件映射
+## 3. 轮位与方向
 
-固件使用逻辑编号 `A`、`B`、`C`、`D`，不自动假设它们对应某个物理车轮。
-装车前必须在整车接线表中记录实际位置，例如左前、左后、右前、右后。
-
-| 电机 | IN1 / PWM | IN2 / PWM | PWM 定时器 | 编码器 |
-|---|---|---|---|---|
-| A | PB9 / TIM4_CH4 | PB8 / TIM4_CH3 | TIM4 | TIM2：PA15、PB3 |
-| B | PE5 / TIM9_CH1 | PE6 / TIM9_CH2 | TIM9 | TIM3：PB4、PB5 |
-| C | PE11 / TIM1_CH2 | PE9 / TIM1_CH1 | TIM1 | PB6、PB7 EXTI 软件四倍频 |
-| D | PE14 / TIM1_CH4 | PE13 / TIM1_CH3 | TIM1 | TIM5：PA0、PA1 |
-
-说明：
-
-- 四路 PWM 频率均为 20 kHz。
-- A、B、D 使用定时器硬件编码器接口。
-- C 使用 PB6/PB7 双边沿中断进行软件四倍频，因为 TIM4 已用于 A 的 PWM，
-  不能同时为 C 提供编码器计数。
-- `J-Link` 只能使用 SWD；PA15、PB3、PB4 已释放给编码器，JTAG 必须关闭。
-
-## 4. 控制架构
-
-每个轮子拥有完全独立的状态：
+| 逻辑轮 | 物理位置 | 电机 PWM | 编码器 |
+|---|---|---|---|
+| A | 左前 | PB8/PB9，TIM4 | TIM2，PA15/PB3 |
+| B | 右前 | PE5/PE6，TIM9 | TIM3，PB4/PB5 |
+| C | 右后 | PE11/PE9，TIM1 | PB6/PB7 软件编码器 |
+| D | 左后 | PE13/PE14，TIM1 | TIM5，PA0/PA1 |
 
 ```text
-目标 RPM
-   ↓
-编码器增量
-   ↓
-RPM 换算与方向修正
-   ↓
-PID
-   ↓
-有符号 PWM 油门
-   ↓
-AT8236 正转、反转或停车
+A 左前    B 右前
+D 左后    C 右后
 ```
 
-主要参数：
+每个逻辑轮的正 RPM 定义为驱动车辆沿车体 `+X` 方向前进。电机和编码器方向
+不一致时必须通过 `MotorSign` 和 `EncoderSign` 标定，不能通过修改运动学公式
+临时修正。
 
-| 参数 | 当前值 |
-|---|---:|
-| 控制周期 | 10 ms |
-| 编码器计数 | 3960 counts / 输出轴圈 |
-| PID 初始参数 | Kp=0.10，Ki=0.10，Kd=0.0 |
-| PID 输出限幅 | ±1.0 油门 |
-| 上电目标速度 | 0 RPM |
+## 4. 坐标和运动学
 
-速度定义：
+坐标系采用右手系：
+
+- `+X` 向前；
+- `+Y` 向左；
+- `+Z` 向上；
+- 从车辆上方向下看，`yaw` 逆时针为正。
+
+配置参数：
+
+- `R`：车轮半径；
+- `Lx`：质心到前/后轮轴的纵向半距；
+- `Ly`：质心到左/右轮中心的横向半距；
+- `K = Lx + Ly`。
+
+### 4.1 逆运动学
+
+输入 `vx/vy`（mm/s）和 `ωz`（rad/s），四轮角速度为：
 
 ```text
-RPM = encoder_counts_per_second × 60 / 3960
+wa = (vx - vy - K * ωz) / R
+wb = (vx + vy + K * ωz) / R
+wc = (vx + vy - K * ωz) / R
+wd = (vx - vy + K * ωz) / R
 ```
 
-正 RPM 表示该逻辑轮按已标定的前进方向旋转，负 RPM 表示反向旋转。最终正负
-方向必须在车轮悬空时逐个测量和校正。
+```text
+rpm_i = wheel_angular_velocity_i * 60 / (2π)
+```
 
-## 5. 固件内部接口
+方向检查：
 
-应用接口位于 `User/application.hh`：
+- 前进：A/B/C/D 都为正；
+- 向左横移：A/D 为负，B/C 为正；
+- 逆时针旋转：A/C 为负，B/D 为正。
+
+如果任一目标 RPM 超过 `MAX_WHEEL_RPM`，四轮目标按相同比例缩放，避免改变
+运动方向，并上报 `ERR:KINEMATICS_LIMIT`。
+
+### 4.2 正运动学
+
+```text
+vx = (R / 4) * ( wa + wb + wc + wd)
+vy = (R / 4) * (-wa + wb + wc - wd)
+ωz = (R / (4 * K)) * (-wa + wb - wc + wd)
+```
+
+### 4.3 位姿
+
+- 编码器正运动学提供车体实际 `vx/vy`；
+- IMU 提供航向角速度；
+- IMU 故障时回退到轮速计算的 `ωz`；
+- 每 10 ms 将车体速度旋转到场地坐标并积分 `x/y`；
+- `yaw` 使用 `0.1°` 单位，规范到 `-1800 < yaw <= 1800`。
+
+这是局部里程计。轮子打滑、机械误差和 IMU 零偏会随时间积累，当前未接入视觉
+或 UWB 绝对位置修正。
+
+## 5. 配置与标定
+
+参数集中在 `User/robot_config.hh`：
+
+| 参数 | 当前值 | 说明 |
+|---|---:|---|
+| `wheel_radius_mm` | `0` | 实测后填写 R |
+| `half_wheelbase_mm` | `0` | 实测后填写 Lx |
+| `half_track_width_mm` | `0` | 实测后填写 Ly |
+| `max_wheel_rpm` | `100` | 首次联调安全上限 |
+| `MaxLinearMmS` | `2000` | 串口线速度限幅 |
+| `MaxYawDeciDegS` | `3000` | 300°/s |
+| `MotorSign[4]` | 全 `1` | 逻辑 RPM 到电机方向 |
+| `EncoderSign[4]` | `-1,1,1,1` | 编码器速度到逻辑轮方向 |
+| `ImuYawAxis` | `2` | 默认使用陀螺仪 Z 轴 |
+| `ImuYawSign` | `1` | 标定后修正航向正负 |
+
+三个机械尺寸任一项为 0 时，固件拒绝所有非零运动命令。不得猜测尺寸后直接
+上地测试。
+
+## 6. 串口协议
+
+实现说明和上位机示例见 [上位机串口协议.md](./docs/上位机串口协议.md)。
+
+### 6.1 运动命令
+
+```text
+CMD,<seq>,<vx>,<vy>,<wz>\n
+```
+
+| 字段 | 单位 | 范围 |
+|---|---|---|
+| `seq` | — | uint16，0 到 65535 |
+| `vx` | mm/s | -2000 到 2000 |
+| `vy` | mm/s | -2000 到 2000 |
+| `wz` | 0.1°/s | -3000 到 3000 |
+
+上位机每 200 ms 发送一次，停车时也必须发送零速度心跳：
+
+```text
+CMD,1285,0,0,0
+```
+
+### 6.2 停车和位姿
+
+```text
+STOP,<seq>\n
+ORIGIN,<seq>,<x>,<y>,<yaw>\n
+```
+
+`STOP` 立即停止四轮。`ORIGIN` 设置当前位姿并停止运动，例如：
+
+```text
+ORIGIN,1286,150,150,0
+```
+
+### 6.3 状态遥测
+
+```text
+STA,<seq>,<x>,<y>,<yaw>,<vx>,<vy>,<wz>,<a>,<b>,<c>,<d>[,ERR:<name>][,T:<ms>]\n
+```
+
+- `x/y`：int32，mm；
+- `yaw`：int16，0.1°；
+- `vx/vy`：int16，mm/s；
+- `wz`：int16，0.1°/s；
+- `a/b/c/d`：A/B/C/D 四轮实测 RPM；
+- `T`：上电后毫秒数。
+
+示例：
+
+```text
+STA,1285,150,150,0,300,0,0,35,35,35,35,ERR:NONE,T:12345
+```
+
+错误值：
+
+| ERR | 处理 |
+|---|---|
+| `NONE` | 正常 |
+| `CALIBRATION_REQUIRED` | 机械参数为零或 IMU 静止零偏尚未完成 |
+| `KINEMATICS_LIMIT` | 请求速度被轮速上限等比缩放 |
+| `IMU_ERROR` | IMU 不可用，航向回退为轮速角速度 |
+| `CMD_TIMEOUT` | 超过 500 ms 未收到合法 CMD |
+| `ENCODER_LOST` | 目标转速存在但编码器 300 ms 无变化 |
+
+错误优先级：
+
+```text
+ENCODER_LOST > CMD_TIMEOUT > CALIBRATION_REQUIRED >
+IMU_ERROR > KINEMATICS_LIMIT > NONE
+```
+
+## 7. 固件接口
 
 ```cpp
-enum class MotorId : std::uint8_t {
-    A,
-    B,
-    C,
-    D
-};
+using BodyVelocity = chassis::Velocity;
+
+void set_body_velocity(const BodyVelocity &velocity);
+void stop_chassis();
+void set_pose(int32_t x_mm, int32_t y_mm, int16_t yaw_deci_deg);
+odometry::Pose pose();
+BodyVelocity actual_body_velocity();
 
 void set_wheel_rpm(MotorId motor, float rpm);
 void stop_all_motors();
 ```
 
-设置单个轮速：
+`set_body_velocity` 用于内部或台架调用；通过串口控制时，上位机必须保持
+200 ms 心跳，否则 500 ms 后停车。
 
-```cpp
-application::set_wheel_rpm(application::MotorId::A, 30.0f);
-application::set_wheel_rpm(application::MotorId::B, 30.0f);
-application::set_wheel_rpm(application::MotorId::C, 30.0f);
-application::set_wheel_rpm(application::MotorId::D, 30.0f);
-```
+## 8. 构建与烧录
 
-立即停止全部电机：
+环境要求：
 
-```cpp
-application::stop_all_motors();
-```
+- CMake；
+- Ninja；
+- Arm GNU Toolchain；
+- SEGGER J-Link。
 
-安全行为：
-
-- 任意控制器初始化失败时，固件停止全部电机。
-- 所有目标速度初始为零，烧录或复位后电机不会自动旋转。
-- 目标为 0 RPM 时直接停止 PWM，不继续运行 PID。
-- 当前没有自动通信超时停车，因为串口控制尚未实现。
-
-## 6. 上位机通信硬件
-
-板上有两个可用于上位机通信的串口位置：
-
-| 接口 | 引脚 | 用途 |
-|---|---|---|
-| USART2 | PD5 = TX，PD6 = RX | 蓝牙串口 |
-| USART3 | PD8 = TX，PD9 = RX | CH9102F USB 转串口 |
-
-当前限制：
-
-- CubeMX 尚未启用 USART2/USART3。
-- `stm32f4xx_hal_conf.h` 当前没有启用 `HAL_UART_MODULE_ENABLED`。
-- 固件尚未提供串口接收、命令解析、响应或周期遥测。
-- 因此本文后面的协议是**建议集成契约**，不是已经实现的功能。
-
-接入串口时建议优先使用 USART3 + CH9102F，便于视觉/导航主机通过 USB 直接
-联调；使用蓝牙时再启用 USART2。
-
-## 7. 建议的上位机协议
-
-以下协议用于统一视觉、导航和固件团队的数据格式，实施时应新增独立串口模块，
-不要在中断里直接执行 PID。
-
-### 7.1 帧格式
-
-所有多字节整数和浮点数使用小端序：
-
-```text
-+--------+--------+--------+--------+--------+--------+----------+--------+
-| 0xAA55 | VER(1) | TYPE(1)| SEQ(1) | LEN(2) | PAYLOAD| CRC16(2) | ...    |
-+--------+--------+--------+--------+--------+--------+----------+--------+
-```
-
-| 字段 | 长度 | 说明 |
-|---|---:|---|
-| 帧头 | 2 字节 | 固定 `0xAA 0x55` |
-| VER | 1 字节 | 当前建议为 `1` |
-| TYPE | 1 字节 | 命令或遥测类型 |
-| SEQ | 1 字节 | 递增序号，用于丢帧检测 |
-| LEN | 2 字节 | Payload 字节数，小端序 |
-| PAYLOAD | LEN 字节 | 命令或状态数据 |
-| CRC16 | 2 字节 | 对 VER 到 Payload 计算 CRC16-CCITT |
-
-### 7.2 建议的消息类型
-
-| TYPE | 方向 | 含义 |
-|---|---|---|
-| `0x01` | 上位机 → MCU | 设置四轮目标 RPM |
-| `0x02` | 上位机 → MCU | 立即停止全部电机 |
-| `0x03` | 上位机 → MCU | 带超时时间的四轮目标 RPM |
-| `0x81` | MCU → 上位机 | 周期遥测 |
-| `0x82` | MCU → 上位机 | 命令确认 |
-| `0x83` | MCU → 上位机 | 错误报告 |
-
-### 7.3 设置四轮速度
-
-`TYPE=0x01` 的 Payload：
-
-```c
-struct SetWheelRpm {
-    float rpm_a;
-    float rpm_b;
-    float rpm_c;
-    float rpm_d;
-};
-```
-
-Payload 长度为 16 字节。电机编号固定为：
-
-```text
-A = 0
-B = 1
-C = 2
-D = 3
-```
-
-收到命令后建议：
-
-1. 完整校验长度和 CRC。
-2. 限制每个目标 RPM 到整车允许范围。
-3. 更新四个控制器目标。
-4. 返回 `ACK`。
-
-### 7.4 周期遥测
-
-建议以 20–50 Hz 返回 `TYPE=0x81`：
-
-```c
-struct Telemetry {
-    uint32_t sequence;
-    uint32_t tick_ms;
-    float actual_rpm[4];
-    float target_rpm[4];
-    int32_t encoder_position[4];
-    uint16_t status_bits;
-};
-```
-
-`status_bits` 建议至少包含：
-
-| 位 | 含义 |
-|---:|---|
-| 0 | 四轮控制器初始化完成 |
-| 1 | A 编码器故障 |
-| 2 | B 编码器故障 |
-| 3 | C 编码器故障 |
-| 4 | D 编码器故障 |
-| 5 | 通信超时 |
-| 6 | 收到紧急停止 |
-
-这些状态位是协议设计建议；当前 OLED 只显示
-`ENC READY` 或 `ENC ERROR`，尚未实现逐轮故障遥测。
-
-## 8. 差速四驱的速度换算
-
-视觉/导航通常输出车体线速度 `v` 和角速度 `ω`。若采用：
-
-```text
-车体坐标：+X 向前，+Y 向左，+Z 向上
-角速度：绕 +Z 逆时针为正
-```
-
-普通差速四驱可按以下方式换算：
-
-```text
-v_left  = v - ω × track_width / 2
-v_right = v + ω × track_width / 2
-
-wheel_rpm = wheel_linear_speed × 60 / (2π × wheel_radius)
-```
-
-若确认：
-
-```text
-A、B = 左侧车轮
-C、D = 右侧车轮
-```
-
-则：
-
-```text
-target_a_rpm = rpm(v_left)
-target_b_rpm = rpm(v_left)
-target_c_rpm = rpm(v_right)
-target_d_rpm = rpm(v_right)
-```
-
-`wheel_radius` 和 `track_width` 必须根据整车实测值填写。仓库当前不提供这两个
-机械参数，也不会在上位机发送 `v/ω` 后自动做运动学分解。
-
-## 9. 构建与烧录
-
-### 9.1 环境要求
-
-- CMake
-- Ninja
-- Arm GNU Toolchain
-- SEGGER J-Link
-
-需要保证以下命令可在 PowerShell 中运行：
-
-```powershell
-cmake --version
-ninja --version
-arm-none-eabi-gcc --version
-arm-none-eabi-objcopy --version
-```
-
-如果 `JLink.exe` 不在 `PATH`，可以使用默认安装位置：
-
-```text
-C:\Program Files\SEGGER\JLink\JLink.exe
-```
-
-### 9.2 只构建
+Debug：
 
 ```powershell
 cd E:\keng\bigkeng
@@ -329,135 +256,76 @@ cmake --preset Debug
 cmake --build --preset Debug
 ```
 
-Release 构建：
+Release：
 
 ```powershell
 cmake --preset Release
 cmake --build --preset Release
 ```
 
-### 9.3 构建并烧录
+构建并烧录：
 
 ```powershell
 .\build_and_flash.ps1 -Configuration Debug
 ```
 
-或者：
+## 9. 主机侧测试
 
 ```powershell
-.\build_and_flash.ps1 -Configuration Release
+cmake -S tests -B build/tests
+cmake --build build/tests --config Debug
+ctest --test-dir build/tests -C Debug --output-on-failure
 ```
 
-只有在终端输出以下信息时，才可以确认烧录完成：
+测试包括电机 PID、IMU/MPU-6050、OLED 格式、麦轮运动学、里程计和串口协议。
+
+## 10. OLED
+
+OLED 使用 PD11-PD14 软件四线 SPI，显示：
 
 ```text
-Build and flash completed
+MOTORS RPM
+A  XX.XX  B -XX.XX
+C  XX.XX  D -XX.XX
+GYRO deg/s
+X  -XXX.X
+Y   XXX.X
+Z   XXX.X
+ENC OK/ERR  IMU OK/ERR
 ```
 
-## 10. OLED 与调试
+## 11. 实车联调顺序
 
-OLED 使用 PD11-PD14 软件四线 SPI：
+1. 测量并写入 `R/Lx/Ly`。
+2. 车轮悬空，逐个确认正逻辑 RPM 的物理转向。
+3. 手动转轮，确认 `EncoderSign` 得到正确的正逻辑速度。
+4. 修正 `MotorSign` 和 `EncoderSign`。
+5. 低轮速单轮闭环测试。
+6. 发送纯前进命令，确认 A-D 目标与实际方向一致。
+7. 分别检查左移、右移、顺时针和逆时针旋转。
+8. 设置 `ORIGIN`，低速直线、横移和旋转，核对 STA 位姿。
+9. 断开串口，确认 500 ms 后停车并报告 `CMD_TIMEOUT`。
+10. 最后进行地面导航与视觉联调。
 
-| GPIO | OLED 信号 |
-|---|---|
-| PD11 | DC |
-| PD12 | RES |
-| PD13 | SDA / D1 |
-| PD14 | SCL / D0 |
-
-OLED 当前显示：
-
-```text
-MOTOR A RPM
-RPM  XX.XX
-TGT  XX.XX
-ENC READY / ENC ERROR
-```
-
-如果 OLED 不亮：
-
-1. 确认烧录的不是旧固件。
-2. 确认 PD11-PD14 都配置为 GPIO 输出。
-3. 检查 OLED 的 VCC、GND、DC、RES、SDA、SCL 接线。
-4. 用 J-Link 读取 GPIOD `MODER`，PD11-PD14 对应位应全部为 `01`。
-
-## 11. 装车与联调流程
-
-1. 记录 A-D 与真实车轮位置的对应关系。
-2. 将车轮悬空。
-3. 逐个给 5%–10% 的低速目标，确认转向。
-4. 手动转动每个轮子，确认编码器符号和计数变化。
-5. 校正 A-D 的电机方向和编码器方向。
-6. 单轮闭环测试到低目标 RPM。
-7. 四轮同时低速运行，确认供电和编码器无丢步。
-8. 再接入上位机的差速速度分配。
-9. 最后进行地面低速导航测试。
-
-严禁在动力电源开启且未固定车轮时直接烧录或随机设置目标速度。
-
-## 12. 仓库结构
-
-```text
-Core/                 CubeMX 生成的启动、GPIO、定时器和中断代码
-Drivers/              STM32F4 HAL 与 CMSIS
-User/                 应用、PWM 驱动、编码器和 PID
-cmake/                工具链与 CubeMX CMake 集成
-docs/                 设计说明、计划和实施记录
-lull-main/            GPIO、PWM、编码器等基础库
-stm32/                早期 STM32 示例代码
-bigkeng.ioc           STM32CubeMX 工程
-build_and_flash.ps1   构建与 J-Link 烧录脚本
-引脚定义.md            板级引脚和连接说明
-```
-
-关键代码：
+## 12. 主要文件
 
 | 文件 | 作用 |
 |---|---|
-| `User/application.cc` | 四电机初始化、循环更新和轮速入口 |
-| `User/pwm_motor.hh` | 通用有符号 PWM 电机驱动 |
-| `User/speed_controller.hh` | 通用编码器闭环控制器 |
-| `User/soft_encoder_c.cc` | PB6/PB7 软件四倍频编码器 |
-| `User/quadrature_decoder.hh` | 正交解码状态表 |
-| `User/pid_controller.hh` | PID 实现 |
-| `Core/Src/tim.c` | CubeMX 定时器配置 |
-| `Core/Src/gpio.c` | CubeMX GPIO/EXTI 配置 |
+| `User/application.cc` | 主循环、命令、安全、遥测 |
+| `User/mecanum_kinematics.*` | 麦轮正逆运动学 |
+| `User/odometry.*` | 位姿积分 |
+| `User/heading_estimator.*` | IMU 零偏和航向 |
+| `User/serial_protocol.*` | ASCII 协议解析与格式化 |
+| `User/uart_transport.*` | USART3 中断收发 |
+| `User/robot_config.hh` | 机械尺寸、限幅和方向标定 |
+| `Core/Src/usart.c` | USART3 硬件配置 |
+| `tests/` | 主机侧自动化测试 |
 
-## 13. Git 工作流
+## 13. 当前范围外
 
-```powershell
-git clone https://github.com/lihaoranice/keng.git
-cd keng
-cmake --preset Debug
-cmake --build --preset Debug
-```
-
-提交修改：
-
-```powershell
-git status
-git add .
-git commit -m "描述本次修改"
-git push
-```
-
-不要提交以下内容：
-
-- `build/`
-- `tmp/`
-- IDE 用户缓存
-- 含本机绝对路径的临时生成文件
-
-## 14. 当前未实现功能
-
-- USART/蓝牙命令接收与解析
-- MCU 周期遥测
-- 通信超时自动停车
-- 底盘线速度/角速度指令
-- 运动学分解
-- 里程计和位姿发布
-- 逐轮故障码上报
-- OLED 四轮联合显示
-
-视觉与导航组可以依据本 README 的第 7、8 节先完成上位机模型、数据帧和运动学
-转换；这些功能需要下一次固件迭代增加串口模块后才能完成端到端联调。
+- 完整 EKF；
+- 视觉或 UWB 绝对位置修正；
+- 全局路径规划；
+- 打滑后的概率位姿恢复；
+- 磁力计航向；
+- 在线下载标定参数。
