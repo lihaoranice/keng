@@ -141,7 +141,7 @@ vy = (R / 4) * (-wa + wb - wc + wd)
 | `MaxLinearMmS` | `2000` | 串口线速度限幅 |
 | `MaxYawDeciDegS` | `1800` | 180°/s，与上位机协议一致 |
 | `MotorSign[4]` | 全 `1` | 逻辑 RPM 到电机方向 |
-| `EncoderSign[4]` | `-1,1,1,1` | 编码器速度到逻辑轮方向 |
+| `EncoderSign[4]` | `1,-1,1,1` | 编码器速度到逻辑轮方向；A/B 已按实车反馈修正 |
 | `ImuYawAxis` | `2` | 默认使用陀螺仪 Z 轴 |
 | `ImuYawSign` | `1` | 标定后修正航向正负 |
 

@@ -16,7 +16,7 @@ namespace robot
     inline constexpr float MaxLinearMmS = 2000.0f;
     inline constexpr std::int16_t MaxYawDeciDegS = 1800;
     inline constexpr float MotorSign[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    inline constexpr float EncoderSign[4] = {-1.0f, 1.0f, 1.0f, 1.0f};
+    inline constexpr float EncoderSign[4] = {1.0f, -1.0f, 1.0f, 1.0f};
     inline constexpr std::uint8_t ImuYawAxis = 2;
     inline constexpr float ImuYawSign = 1.0f;
 } // namespace robot
