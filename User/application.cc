@@ -159,10 +159,10 @@ namespace
     chassis::WheelRpm measured_wheel_rpm()
     {
         return {
-            speed_controller_a.speed_rpm(),
-            speed_controller_b.speed_rpm(),
-            speed_controller_c.speed_rpm(),
-            speed_controller_d.speed_rpm(),
+            speed_controller_a.speed_rpm() * robot::MotorSign[0],
+            speed_controller_b.speed_rpm() * robot::MotorSign[1],
+            speed_controller_c.speed_rpm() * robot::MotorSign[2],
+            speed_controller_d.speed_rpm() * robot::MotorSign[3],
         };
     }
 
@@ -450,21 +450,22 @@ namespace
     void draw_display()
     {
         const imu::Sample &imu_data = active_imu_sample();
+        const chassis::WheelRpm measured = measured_wheel_rpm();
 
         oled.clear();
         oled.draw_string(0, 0, "MOTORS RPM", true);
         draw_motor_pair(
             8,
             'A',
-            speed_controller_a.speed_rpm(),
+            measured.a_rpm,
             'B',
-            speed_controller_b.speed_rpm());
+            measured.b_rpm);
         draw_motor_pair(
             16,
             'C',
-            speed_controller_c.speed_rpm(),
+            measured.c_rpm,
             'D',
-            speed_controller_d.speed_rpm());
+            measured.d_rpm);
 
         oled.draw_string(0, 24, "GYRO deg/s", true);
         draw_gyro_line(32, "X", imu_data.gyro_dps.x);
@@ -651,16 +652,20 @@ namespace application
         stall_detector.reset();
         switch (motor) {
         case MotorId::A:
-            speed_controller_a.set_target_rpm(rpm);
+            speed_controller_a.set_target_rpm(
+                rpm * robot::MotorSign[0]);
             break;
         case MotorId::B:
-            speed_controller_b.set_target_rpm(rpm);
+            speed_controller_b.set_target_rpm(
+                rpm * robot::MotorSign[1]);
             break;
         case MotorId::C:
-            speed_controller_c.set_target_rpm(rpm);
+            speed_controller_c.set_target_rpm(
+                rpm * robot::MotorSign[2]);
             break;
         case MotorId::D:
-            speed_controller_d.set_target_rpm(rpm);
+            speed_controller_d.set_target_rpm(
+                rpm * robot::MotorSign[3]);
             break;
         }
     }
