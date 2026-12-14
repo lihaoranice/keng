@@ -17,8 +17,8 @@ namespace robot
     inline constexpr float EncoderCountsPerOutputRevolution[4] = {
         3960.0f, // A: JGB37-520, measure and replace
         3960.0f, // B: JGB37-520, measure and replace
-        3960.0f, // C: WHEELTEC MG513P30_12V
-        3960.0f, // D: WHEELTEC MG513P30_12V
+        3960.0f, // C: JGB37-520R90-12 (90:1), verify encoder lines
+        3960.0f, // D: JGB37-520R90-12 (90:1), verify encoder lines
     };
 
     inline constexpr PidParameters PidGains[4] = {
