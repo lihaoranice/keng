@@ -36,9 +36,9 @@ namespace robot
     };
 
     inline constexpr chassis::Config Config{
-        0.0f,   // wheel radius in mm; set after measurement
-        0.0f,   // half wheelbase in mm; set after measurement
-        0.0f,   // half track width in mm; set after measurement
+        40.0f,  // wheel radius: 4 cm
+        60.0f,  // half wheelbase: 12 cm / 2
+        95.0f,  // half track width: 19 cm / 2
         MaxWheelRpm,
     };
 

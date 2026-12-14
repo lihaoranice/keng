@@ -13,9 +13,8 @@
 > 固件已实现 `CMD` 车体速度控制、`STOP`、`ORIGIN`、`STA` 遥测、
 > 500 ms 通信超时停车、X 型麦轮运动学和局部位姿。
 >
-> 机械尺寸 `R/Lx/Ly` 尚未实测，当前配置为零，因此非零运动命令会返回
-> `ERR:CALIBRATION_REQUIRED`，电机保持停止。完成 `User/robot_config.hh`
-> 尺寸和方向标定后才能进行实车运动测试。
+> 机械尺寸已配置为 `R=40 mm、Lx=60 mm、Ly=95 mm`。四轮编码器分辨率、
+> PID 和最高转速仍须按实车继续标定。
 
 ## 1. 系统概览
 
@@ -134,9 +133,9 @@ vy = (R / 4) * (-wa + wb - wc + wd)
 
 | 参数 | 当前值 | 说明 |
 |---|---:|---|
-| `wheel_radius_mm` | `0` | 实测后填写 R |
-| `half_wheelbase_mm` | `0` | 实测后填写 Lx |
-| `half_track_width_mm` | `0` | 实测后填写 Ly |
+| `wheel_radius_mm` | `40` | 轮半径 R，单位 mm |
+| `half_wheelbase_mm` | `60` | 完整轴距 120 mm 的一半 |
+| `half_track_width_mm` | `95` | 完整轮距 190 mm 的一半 |
 | `MaxWheelRpm[4]` | A/B/C/D 均 `100` | 每轮独立安全上限 |
 | `EncoderCountsPerOutputRevolution[4]` | 初值均为 `3960` | 每轮输出轴一圈计数，必须按实车标定 |
 | `PidGains[4]` | 初值均为 `0.10, 0.10, 0` | 每轮独立 PID 参数 |
