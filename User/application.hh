@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 #include "icm20948.hh"
 #include "mecanum_kinematics.hh"
@@ -42,6 +44,8 @@ extern "C"
 
 void application_init(void);
 void application_loop(void);
+/* Direct wheel test API: motor 0=A, 1=B, 2=C, 3=D; returns 1 on success. */
+int setspeed(uint8_t motor, float rpm);
 
 #ifdef __cplusplus
 } // extern "C"

@@ -603,6 +603,33 @@ namespace application
 
 extern "C"
 {
+    int setspeed(uint8_t motor, float rpm)
+    {
+        if (motor > static_cast<uint8_t>(application::MotorId::D) ||
+            !controls_ready ||
+            encoder_fault ||
+            !std::isfinite(rpm)) {
+            return 0;
+        }
+
+        const float limit =
+            robot::Config.max_wheel_rpm > 0.0f
+                ? robot::Config.max_wheel_rpm
+                : 100.0f;
+        const float target =
+            std::clamp(rpm, -limit, limit);
+
+        application::stop_all_motors();
+        command_timeout = false;
+        kinematics_limited = false;
+        if (target == 0.0f) return 1;
+
+        application::set_wheel_rpm(
+            static_cast<application::MotorId>(motor),
+            target);
+        return 1;
+    }
+
     void application_init(void)
     {
         application::init();

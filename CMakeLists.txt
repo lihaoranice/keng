@@ -85,3 +85,9 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
+
+# Keep the direct motor test function callable from J-Link/GDB even though
+# normal firmware does not reference it.
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
+    -Wl,--undefined=setspeed
+)
