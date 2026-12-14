@@ -8,7 +8,7 @@
 namespace
 {
     constexpr chassis::Config config{
-        30.0f, 80.0f, 70.0f, 100.0f
+        30.0f, 80.0f, 70.0f, {100.0f, 100.0f, 100.0f, 100.0f}
     };
 
     bool near(float lhs, float rhs, float tolerance = 0.05f)

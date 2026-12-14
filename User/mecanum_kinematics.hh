@@ -2,11 +2,18 @@
 
 namespace chassis
 {
+    struct WheelLimits {
+        float a_rpm;
+        float b_rpm;
+        float c_rpm;
+        float d_rpm;
+    };
+
     struct Config {
         float wheel_radius_mm;
         float half_wheelbase_mm;
         float half_track_width_mm;
-        float max_wheel_rpm;
+        WheelLimits wheel_limits;
     };
 
     struct Velocity {

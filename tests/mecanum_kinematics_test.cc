@@ -7,7 +7,7 @@
 namespace
 {
     constexpr chassis::Config config{
-        30.0f, 80.0f, 70.0f, 100.0f
+        30.0f, 80.0f, 70.0f, {100.0f, 100.0f, 100.0f, 100.0f}
     };
 
     bool near(float lhs, float rhs, float tolerance = 0.01f)
@@ -67,10 +67,31 @@ namespace
             &saturated);
         assert(saturated);
 
+        assert(std::fabs(wheels.a_rpm) <= 100.001f);
+        assert(std::fabs(wheels.b_rpm) <= 100.001f);
+        assert(std::fabs(wheels.c_rpm) <= 100.001f);
+        assert(std::fabs(wheels.d_rpm) <= 100.001f);
         const float maximum = std::fmax(
             std::fmax(std::fabs(wheels.a_rpm), std::fabs(wheels.b_rpm)),
             std::fmax(std::fabs(wheels.c_rpm), std::fabs(wheels.d_rpm)));
-        assert(near(maximum, config.max_wheel_rpm, 0.001f));
+        assert(near(maximum, 100.0f, 0.001f));
+    }
+
+    void test_saturation_uses_per_wheel_limits()
+    {
+        chassis::Config limited = config;
+        limited.wheel_limits = {25.0f, 50.0f, 75.0f, 100.0f};
+
+        bool saturated = false;
+        const auto wheels = chassis::inverse(
+            {0.0f, 0.0f, 1.0f},
+            limited,
+            &saturated);
+        assert(saturated);
+        assert(near(std::fabs(wheels.a_rpm), 25.0f, 0.001f));
+        assert(near(std::fabs(wheels.b_rpm), 25.0f, 0.001f));
+        assert(near(std::fabs(wheels.c_rpm), 25.0f, 0.001f));
+        assert(near(std::fabs(wheels.d_rpm), 25.0f, 0.001f));
     }
 
     void test_rejects_invalid_config()
@@ -96,6 +117,7 @@ int main()
     test_left_strafe_wheel_signs();
     test_counter_clockwise_wheel_signs();
     test_saturation_preserves_ratios();
+    test_saturation_uses_per_wheel_limits();
     test_rejects_invalid_config();
     std::puts("mecanum kinematics tests passed");
     return 0;

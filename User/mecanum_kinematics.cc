@@ -16,13 +16,9 @@ namespace chassis
                    std::isfinite(value.wz_rad_s);
         }
 
-        float maximum_abs(const WheelRpm &wheels) noexcept
+        bool valid_limit(float limit) noexcept
         {
-            return std::max(
-                {std::fabs(wheels.a_rpm),
-                 std::fabs(wheels.b_rpm),
-                 std::fabs(wheels.c_rpm),
-                 std::fabs(wheels.d_rpm)});
+            return std::isfinite(limit) && limit > 0.0f;
         }
     } // namespace
 
@@ -31,11 +27,13 @@ namespace chassis
         return std::isfinite(config.wheel_radius_mm) &&
                std::isfinite(config.half_wheelbase_mm) &&
                std::isfinite(config.half_track_width_mm) &&
-               std::isfinite(config.max_wheel_rpm) &&
                config.wheel_radius_mm > 0.0f &&
                config.half_wheelbase_mm > 0.0f &&
                config.half_track_width_mm > 0.0f &&
-               config.max_wheel_rpm > 0.0f;
+               valid_limit(config.wheel_limits.a_rpm) &&
+               valid_limit(config.wheel_limits.b_rpm) &&
+               valid_limit(config.wheel_limits.c_rpm) &&
+               valid_limit(config.wheel_limits.d_rpm);
     }
 
     WheelRpm inverse(
@@ -64,9 +62,18 @@ namespace chassis
                 config.wheel_radius_mm * rpm_per_rad_s,
         };
 
-        const float maximum = maximum_abs(wheels);
-        if (maximum > config.max_wheel_rpm) {
-            const float scale = config.max_wheel_rpm / maximum;
+        const auto limit_ratio = [](float value, float limit) {
+            return std::fabs(value) > limit
+                       ? limit / std::fabs(value)
+                       : 1.0f;
+        };
+        const float scale = std::min(
+            {1.0f,
+             limit_ratio(wheels.a_rpm, config.wheel_limits.a_rpm),
+             limit_ratio(wheels.b_rpm, config.wheel_limits.b_rpm),
+             limit_ratio(wheels.c_rpm, config.wheel_limits.c_rpm),
+             limit_ratio(wheels.d_rpm, config.wheel_limits.d_rpm)});
+        if (scale < 1.0f) {
             wheels.a_rpm *= scale;
             wheels.b_rpm *= scale;
             wheels.c_rpm *= scale;

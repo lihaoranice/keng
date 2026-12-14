@@ -94,3 +94,13 @@ target_include_directories(chassis_safety_tests PRIVATE
 )
 
 add_test(NAME chassis_safety_tests COMMAND chassis_safety_tests)
+
+add_executable(encoder_speed_tests
+    encoder_speed_test.cc
+)
+
+target_include_directories(encoder_speed_tests PRIVATE
+    ../User
+)
+
+add_test(NAME encoder_speed_tests COMMAND encoder_speed_tests)

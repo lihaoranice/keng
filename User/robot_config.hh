@@ -6,11 +6,40 @@
 
 namespace robot
 {
+    struct PidParameters {
+        float kp;
+        float ki;
+        float kd;
+    };
+
+    // Four wheels use different motors. Replace each value with its measured
+    // encoder counts per output-shaft revolution.
+    inline constexpr float EncoderCountsPerOutputRevolution[4] = {
+        3960.0f, // A: JGB37-520, measure and replace
+        3960.0f, // B: JGB37-520, measure and replace
+        3960.0f, // C: WHEELTEC MG513P30_12V
+        3960.0f, // D: WHEELTEC MG513P30_12V
+    };
+
+    inline constexpr PidParameters PidGains[4] = {
+        {0.10f, 0.10f, 0.0f},
+        {0.10f, 0.10f, 0.0f},
+        {0.10f, 0.10f, 0.0f},
+        {0.10f, 0.10f, 0.0f},
+    };
+
+    inline constexpr chassis::WheelLimits MaxWheelRpm{
+        100.0f,
+        100.0f,
+        100.0f,
+        100.0f,
+    };
+
     inline constexpr chassis::Config Config{
         0.0f,   // wheel radius in mm; set after measurement
         0.0f,   // half wheelbase in mm; set after measurement
         0.0f,   // half track width in mm; set after measurement
-        100.0f, // commissioning wheel-speed limit
+        MaxWheelRpm,
     };
 
     inline constexpr float MaxLinearMmS = 2000.0f;

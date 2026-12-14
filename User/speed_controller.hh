@@ -1,5 +1,6 @@
 #pragma once
 
+#include "encoder_speed.hh"
 #include "hal/encoder.hh"
 #include "pid_controller.hh"
 
@@ -11,7 +12,7 @@ namespace motor
     class SpeedController
     {
     public:
-        static constexpr float CountsPerOutputRevolution = 3960.0f;
+        static constexpr float DefaultCountsPerOutputRevolution = 3960.0f;
         static constexpr std::uint32_t SamplePeriodMs    = 10;
 
         explicit SpeedController(MotorT &motor)
@@ -39,6 +40,8 @@ namespace motor
             }
 
             encoder_.set_position(0);
+            counts_per_output_revolution_ =
+                DefaultCountsPerOutputRevolution;
             target_rpm_ = 0.0f;
             speed_rpm_  = 0.0f;
             pid_.set_target(0.0f);
@@ -48,11 +51,22 @@ namespace motor
             return hal::Status::Ready;
         }
 
+        void set_counts_per_output_revolution(float counts) noexcept
+        {
+            if (!std::isfinite(counts) || counts <= 0.0f) return;
+            counts_per_output_revolution_ = counts;
+        }
+
+        float counts_per_output_revolution() const noexcept
+        {
+            return counts_per_output_revolution_;
+        }
+
         void set_gains(float kp, float ki, float kd)
         {
-            constexpr float rpm_per_count_per_second =
-                CountsPerOutputRevolution / 60.0f;
-            constexpr float integral_limit_rpm =
+            const float rpm_per_count_per_second =
+                counts_per_output_revolution_ / 60.0f;
+            const float integral_limit_rpm =
                 500.0f / rpm_per_count_per_second;
             pid_.configure({kp, ki, kd}, 1.0f, integral_limit_rpm);
         }
@@ -89,10 +103,10 @@ namespace motor
             float delta = static_cast<float>(encoder_.delta());
             if (encoder_inverted_) delta = -delta;
 
-            const float counts_per_second =
-                delta * 1000.0f / static_cast<float>(elapsed_ms);
-            speed_rpm_ = counts_per_second * 60.0f /
-                         CountsPerOutputRevolution;
+            speed_rpm_ = control::rpm_from_encoder_delta(
+                delta,
+                static_cast<float>(elapsed_ms),
+                counts_per_output_revolution_);
 
             if (target_rpm_ == 0.0f) {
                 motor_.stop();
@@ -139,6 +153,8 @@ namespace motor
         EncoderT encoder_ {};
         control::PidController pid_;
         std::uint32_t last_update_ms_ = 0;
+        float counts_per_output_revolution_ =
+            DefaultCountsPerOutputRevolution;
         float speed_rpm_ = 0.0f;
         float target_rpm_ = 0.0f;
         bool initialized_ = false;

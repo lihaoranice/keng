@@ -106,8 +106,8 @@ rpm_i = wheel_angular_velocity_i * 60 / (2π)
 - 向左横移：A/C 为负，B/D 为正；
 - 逆时针旋转：A/D 为负，B/C 为正。
 
-如果任一目标 RPM 超过 `MAX_WHEEL_RPM`，四轮目标按相同比例缩放，避免改变
-运动方向，并上报 `ERR:KINEMATICS_LIMIT`。
+如果任一目标 RPM 超过该轮 `MaxWheelRpm`，四轮目标按相同比例缩放，避免改变
+运动方向，并上报 `ERR:KINEMATICS_LIMIT`。四轮限速可以不同。
 
 ### 4.2 正运动学
 
@@ -137,7 +137,9 @@ vy = (R / 4) * (-wa + wb - wc + wd)
 | `wheel_radius_mm` | `0` | 实测后填写 R |
 | `half_wheelbase_mm` | `0` | 实测后填写 Lx |
 | `half_track_width_mm` | `0` | 实测后填写 Ly |
-| `max_wheel_rpm` | `100` | 首次联调安全上限 |
+| `MaxWheelRpm[4]` | A/B/C/D 均 `100` | 每轮独立安全上限 |
+| `EncoderCountsPerOutputRevolution[4]` | 初值均为 `3960` | 每轮输出轴一圈计数，必须按实车标定 |
+| `PidGains[4]` | 初值均为 `0.10, 0.10, 0` | 每轮独立 PID 参数 |
 | `MaxLinearMmS` | `2000` | 串口线速度限幅 |
 | `MaxYawDeciDegS` | `1800` | 180°/s，与上位机协议一致 |
 | `MotorSign[4]` | 全 `1` | 逻辑 RPM 到电机方向 |
@@ -147,6 +149,14 @@ vy = (R / 4) * (-wa + wb - wc + wd)
 
 三个机械尺寸任一项为 0 时，固件拒绝所有非零运动命令。不得猜测尺寸后直接
 上地测试。
+
+当前四轮使用不同电机：
+
+- A/B：驰名 `JGB37-520`，`DC12V 330RPM`；
+- C/D：`WHEELTEC MG513P30_12V` 减速电机。
+
+因此编码器计数、PID 和限速均按轮独立配置。`3960` 只是当前工程初值，A/B 的
+编码器分辨率必须通过转动输出轴一圈读取计数来确认，不能直接沿用。
 
 ## 6. 串口协议
 
@@ -309,7 +319,8 @@ cmake --build build/tests --config Debug
 ctest --test-dir build/tests -C Debug --output-on-failure
 ```
 
-测试包括电机 PID、IMU/MPU-6050、OLED 格式、麦轮运动学、里程计和串口协议。
+测试包括电机 PID、IMU/MPU-6050、OLED 格式、麦轮运动学、逐轮限幅、编码器
+转速换算、里程计和串口协议。
 
 ## 10. OLED
 

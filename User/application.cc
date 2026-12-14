@@ -114,6 +114,16 @@ namespace
                !(gyro_ready && !heading_estimator.bias_ready());
     }
 
+    float wheel_rpm_limit(std::uint8_t motor)
+    {
+        switch (motor) {
+        case 0: return robot::MaxWheelRpm.a_rpm;
+        case 1: return robot::MaxWheelRpm.b_rpm;
+        case 2: return robot::MaxWheelRpm.c_rpm;
+        default: return robot::MaxWheelRpm.d_rpm;
+        }
+    }
+
     void stop_controllers()
     {
         speed_controller_a.stop();
@@ -172,14 +182,7 @@ namespace
 
             motor_test_active = true;
             motor_test_mask = command.motor_mask;
-            const float limit =
-                robot::Config.max_wheel_rpm > 0.0f
-                    ? robot::Config.max_wheel_rpm
-                    : 100.0f;
-            motor_test_rpm = std::clamp(
-                static_cast<float>(command.motor_rpm),
-                -limit,
-                limit);
+            motor_test_rpm = static_cast<float>(command.motor_rpm);
             last_motor_test_update = now;
             return;
         }
@@ -328,10 +331,22 @@ namespace
 
         if (motor_test_active) {
             active_wheel_target = {
-                (motor_test_mask & 0x01U) != 0 ? motor_test_rpm : 0.0f,
-                (motor_test_mask & 0x02U) != 0 ? motor_test_rpm : 0.0f,
-                (motor_test_mask & 0x04U) != 0 ? motor_test_rpm : 0.0f,
-                (motor_test_mask & 0x08U) != 0 ? motor_test_rpm : 0.0f,
+                (motor_test_mask & 0x01U) != 0
+                    ? std::clamp(motor_test_rpm, -robot::MaxWheelRpm.a_rpm,
+                                 robot::MaxWheelRpm.a_rpm)
+                    : 0.0f,
+                (motor_test_mask & 0x02U) != 0
+                    ? std::clamp(motor_test_rpm, -robot::MaxWheelRpm.b_rpm,
+                                 robot::MaxWheelRpm.b_rpm)
+                    : 0.0f,
+                (motor_test_mask & 0x04U) != 0
+                    ? std::clamp(motor_test_rpm, -robot::MaxWheelRpm.c_rpm,
+                                 robot::MaxWheelRpm.c_rpm)
+                    : 0.0f,
+                (motor_test_mask & 0x08U) != 0
+                    ? std::clamp(motor_test_rpm, -robot::MaxWheelRpm.d_rpm,
+                                 robot::MaxWheelRpm.d_rpm)
+                    : 0.0f,
             };
             kinematics_limited = false;
             set_controller_targets(active_wheel_target);
@@ -496,10 +511,31 @@ namespace application
         if (!controls_ready) {
             stop_all_motors();
         } else {
-            speed_controller_a.set_gains(0.10f, 0.10f, 0.0f);
-            speed_controller_b.set_gains(0.10f, 0.10f, 0.0f);
-            speed_controller_c.set_gains(0.10f, 0.10f, 0.0f);
-            speed_controller_d.set_gains(0.10f, 0.10f, 0.0f);
+            speed_controller_a.set_counts_per_output_revolution(
+                robot::EncoderCountsPerOutputRevolution[0]);
+            speed_controller_b.set_counts_per_output_revolution(
+                robot::EncoderCountsPerOutputRevolution[1]);
+            speed_controller_c.set_counts_per_output_revolution(
+                robot::EncoderCountsPerOutputRevolution[2]);
+            speed_controller_d.set_counts_per_output_revolution(
+                robot::EncoderCountsPerOutputRevolution[3]);
+
+            speed_controller_a.set_gains(
+                robot::PidGains[0].kp,
+                robot::PidGains[0].ki,
+                robot::PidGains[0].kd);
+            speed_controller_b.set_gains(
+                robot::PidGains[1].kp,
+                robot::PidGains[1].ki,
+                robot::PidGains[1].kd);
+            speed_controller_c.set_gains(
+                robot::PidGains[2].kp,
+                robot::PidGains[2].ki,
+                robot::PidGains[2].kd);
+            speed_controller_d.set_gains(
+                robot::PidGains[3].kp,
+                robot::PidGains[3].ki,
+                robot::PidGains[3].kd);
 
             speed_controller_a.set_encoder_inverted(
                 robot::EncoderSign[0] < 0.0f);
@@ -668,10 +704,7 @@ extern "C"
             return 0;
         }
 
-        const float limit =
-            robot::Config.max_wheel_rpm > 0.0f
-                ? robot::Config.max_wheel_rpm
-                : 100.0f;
+        const float limit = wheel_rpm_limit(motor);
         const float target =
             std::clamp(rpm, -limit, limit);
 
