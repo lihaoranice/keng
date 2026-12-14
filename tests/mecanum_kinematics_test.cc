@@ -44,8 +44,8 @@ namespace
             chassis::inverse({0.0f, 300.0f, 0.0f}, config);
         assert(wheels.a_rpm < 0.0f);
         assert(wheels.b_rpm > 0.0f);
-        assert(wheels.c_rpm > 0.0f);
-        assert(wheels.d_rpm < 0.0f);
+        assert(wheels.c_rpm < 0.0f);
+        assert(wheels.d_rpm > 0.0f);
     }
 
     void test_counter_clockwise_wheel_signs()
@@ -54,8 +54,8 @@ namespace
             chassis::inverse({0.0f, 0.0f, 1.0f}, config);
         assert(wheels.a_rpm < 0.0f);
         assert(wheels.b_rpm > 0.0f);
-        assert(wheels.c_rpm < 0.0f);
-        assert(wheels.d_rpm > 0.0f);
+        assert(wheels.c_rpm > 0.0f);
+        assert(wheels.d_rpm < 0.0f);
     }
 
     void test_saturation_preserves_ratios()

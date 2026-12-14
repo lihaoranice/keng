@@ -23,8 +23,13 @@ namespace
     void test_parses_stop_and_origin()
     {
         serial::Command command{};
+        assert(serial::parse_command("STOP", command));
+        assert(command.kind == serial::CommandKind::stop);
+        assert(!command.sequence_present);
+
         assert(serial::parse_command("STOP,77", command));
         assert(command.kind == serial::CommandKind::stop);
+        assert(command.sequence_present);
         assert(command.sequence == 77);
 
         assert(serial::parse_command(
@@ -43,6 +48,8 @@ namespace
         assert(!serial::parse_command("CMD,1,1,2", command));
         assert(!serial::parse_command("CMD,-1,0,0,0", command));
         assert(!serial::parse_command("CMD,65536,0,0,0", command));
+        assert(serial::parse_command("CMD,1,0,0,1800", command));
+        assert(!serial::parse_command("CMD,1,0,0,1801", command));
         assert(!serial::parse_command("ORIGIN,1,0,0,-1801", command));
         assert(!serial::parse_command("RUN,1,0,0", command));
         assert(!serial::parse_command("CMD,1,0,0,0,extra", command));
@@ -97,7 +104,11 @@ namespace
         serial::Status status{};
         status.sequence = 1285;
         status.pose = {150, -200, 905};
-        status.velocity = {300.0f, 20.0f, 0.1f};
+        status.velocity = {
+            300.0f,
+            -40.0f,
+            120.0f * 0.1f * 3.14159265358979323846f / 180.0f,
+        };
         status.wheel_rpm = {34.0f, 35.0f, 36.0f, 37.0f};
         status.error = serial::ErrorCode::none;
         status.tick_ms = 12345;
@@ -110,7 +121,8 @@ namespace
         assert(length > 0);
         assert(std::strcmp(
             output.data(),
-            "STA,1285,150,-200,905,300,20,57,34,35,36,37,ERR:NONE,T:12345\n") == 0);
+            "STA,1285,150,-200,905,303,VX:300,VY:-40,WZ:120,ERR:NONE,T:12345,"
+            "RPM_A:34,RPM_B:35,RPM_C:36,RPM_D:37\r\n") == 0);
     }
 
     void test_status_format_rejects_small_buffer()

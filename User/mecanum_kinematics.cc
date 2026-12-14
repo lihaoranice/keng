@@ -56,10 +56,10 @@ namespace chassis
             (velocity.vx_mm_s + velocity.vy_mm_s +
              k * velocity.wz_rad_s) /
                 config.wheel_radius_mm * rpm_per_rad_s,
-            (velocity.vx_mm_s + velocity.vy_mm_s -
+            (velocity.vx_mm_s - velocity.vy_mm_s +
              k * velocity.wz_rad_s) /
                 config.wheel_radius_mm * rpm_per_rad_s,
-            (velocity.vx_mm_s - velocity.vy_mm_s +
+            (velocity.vx_mm_s + velocity.vy_mm_s -
              k * velocity.wz_rad_s) /
                 config.wheel_radius_mm * rpm_per_rad_s,
         };
@@ -90,9 +90,9 @@ namespace chassis
 
         return {
             config.wheel_radius_mm * 0.25f * (wa + wb + wc + wd),
-            config.wheel_radius_mm * 0.25f * (-wa + wb + wc - wd),
+            config.wheel_radius_mm * 0.25f * (-wa + wb - wc + wd),
             config.wheel_radius_mm / (4.0f * k) *
-                (-wa + wb - wc + wd),
+                (-wa + wb + wc - wd),
         };
     }
 } // namespace chassis

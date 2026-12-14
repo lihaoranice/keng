@@ -92,8 +92,8 @@ D 左后    C 右后
 ```text
 wa = (vx - vy - K * ωz) / R
 wb = (vx + vy + K * ωz) / R
-wc = (vx + vy - K * ωz) / R
-wd = (vx - vy + K * ωz) / R
+wc = (vx - vy + K * ωz) / R
+wd = (vx + vy - K * ωz) / R
 ```
 
 ```text
@@ -103,8 +103,8 @@ rpm_i = wheel_angular_velocity_i * 60 / (2π)
 方向检查：
 
 - 前进：A/B/C/D 都为正；
-- 向左横移：A/D 为负，B/C 为正；
-- 逆时针旋转：A/C 为负，B/D 为正。
+- 向左横移：A/C 为负，B/D 为正；
+- 逆时针旋转：A/D 为负，B/C 为正。
 
 如果任一目标 RPM 超过 `MAX_WHEEL_RPM`，四轮目标按相同比例缩放，避免改变
 运动方向，并上报 `ERR:KINEMATICS_LIMIT`。
@@ -113,8 +113,8 @@ rpm_i = wheel_angular_velocity_i * 60 / (2π)
 
 ```text
 vx = (R / 4) * ( wa + wb + wc + wd)
-vy = (R / 4) * (-wa + wb + wc - wd)
-ωz = (R / (4 * K)) * (-wa + wb - wc + wd)
+vy = (R / 4) * (-wa + wb - wc + wd)
+ωz = (R / (4 * K)) * (-wa + wb + wc - wd)
 ```
 
 ### 4.3 位姿
@@ -139,7 +139,7 @@ vy = (R / 4) * (-wa + wb + wc - wd)
 | `half_track_width_mm` | `0` | 实测后填写 Ly |
 | `max_wheel_rpm` | `100` | 首次联调安全上限 |
 | `MaxLinearMmS` | `2000` | 串口线速度限幅 |
-| `MaxYawDeciDegS` | `3000` | 300°/s |
+| `MaxYawDeciDegS` | `1800` | 180°/s，与上位机协议一致 |
 | `MotorSign[4]` | 全 `1` | 逻辑 RPM 到电机方向 |
 | `EncoderSign[4]` | `-1,1,1,1` | 编码器速度到逻辑轮方向 |
 | `ImuYawAxis` | `2` | 默认使用陀螺仪 Z 轴 |
@@ -163,9 +163,9 @@ CMD,<seq>,<vx>,<vy>,<wz>\n
 | `seq` | — | uint16，0 到 65535 |
 | `vx` | mm/s | -2000 到 2000 |
 | `vy` | mm/s | -2000 到 2000 |
-| `wz` | 0.1°/s | -3000 到 3000 |
+| `wz` | 0.1°/s | -1800 到 1800 |
 
-上位机每 200 ms 发送一次，停车时也必须发送零速度心跳：
+上位机每 100 ms 发送一次，停车时也必须发送零速度心跳：
 
 ```text
 CMD,1285,0,0,0
@@ -174,11 +174,12 @@ CMD,1285,0,0,0
 ### 6.2 停车和位姿
 
 ```text
-STOP,<seq>\n
+STOP\n
 ORIGIN,<seq>,<x>,<y>,<yaw>\n
 ```
 
-`STOP` 立即停止四轮。`ORIGIN` 设置当前位姿并停止运动，例如：
+`STOP` 立即停止四轮并刷新看门狗。兼容旧格式 `STOP,<seq>`。`ORIGIN` 是本
+固件扩展，用于设置当前位姿并停止运动，例如：
 
 ```text
 ORIGIN,1286,150,150,0
@@ -187,20 +188,21 @@ ORIGIN,1286,150,150,0
 ### 6.3 状态遥测
 
 ```text
-STA,<seq>,<x>,<y>,<yaw>,<vx>,<vy>,<wz>,<a>,<b>,<c>,<d>[,ERR:<name>][,T:<ms>]\n
+STA,<seq>,<x>,<y>,<yaw>,<v>[,VX:<vx>,VY:<vy>,WZ:<wz>]\n
 ```
 
 - `x/y`：int32，mm；
 - `yaw`：int16，0.1°；
-- `vx/vy`：int16，mm/s；
-- `wz`：int16，0.1°/s；
-- `a/b/c/d`：A/B/C/D 四轮实测 RPM；
-- `T`：上电后毫秒数。
+- `v`：当前平移速度大小，mm/s；
+- `VX/VY`：int16，mm/s；`WZ`：int16，0.1°/s；
+- 固件还会附带 `ERR`、`T`、`RPM_A` 至 `RPM_D` 扩展字段，上位机可忽略；
+- `v/VX/VY/WZ` 与参考固件一致，返回最近一条有效运动命令的速度；`x/y/yaw`
+  来自本机里程计。
 
 示例：
 
 ```text
-STA,1285,150,150,0,300,0,0,35,35,35,35,ERR:NONE,T:12345
+STA,1285,150,150,0,300,VX:300,VY:0,WZ:0,ERR:NONE,T:12345,RPM_A:35,RPM_B:35,RPM_C:35,RPM_D:35
 ```
 
 错误值：
@@ -236,8 +238,9 @@ void set_wheel_rpm(MotorId motor, float rpm);
 void stop_all_motors();
 ```
 
-`set_body_velocity` 用于内部或台架调用；通过串口控制时，上位机必须保持
-200 ms 心跳，否则 500 ms 后停车。
+`set_body_velocity` 用于内部或台架调用；通过串口控制时，上位机按 100 ms
+发送心跳，超过 500 ms 没有合法 `CMD` 后停车。序号会原样回传，不因上位机
+重启而拒绝新的序号。
 
 ## 8. 构建与烧录
 

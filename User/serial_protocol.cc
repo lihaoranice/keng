@@ -141,6 +141,14 @@ namespace serial
 
     bool parse_command(const char *line, Command &command) noexcept
     {
+        if (line != nullptr && std::strcmp(line, "STOP") == 0) {
+            Command parsed{};
+            parsed.kind = CommandKind::stop;
+            parsed.sequence_present = false;
+            command = parsed;
+            return true;
+        }
+
         std::string_view fields[MaxCommandFields]{};
         std::size_t field_count = 0;
         if (!split_fields(
@@ -155,6 +163,7 @@ namespace serial
         if (!parse_unsigned(fields[1], UINT16_MAX, sequence)) return false;
 
         Command parsed{};
+        parsed.sequence_present = true;
         parsed.sequence = static_cast<std::uint16_t>(sequence);
 
         if (fields[0] == "CMD") {
@@ -165,7 +174,7 @@ namespace serial
             std::int64_t wz = 0;
             if (!parse_signed(fields[2], -2000, 2000, vx) ||
                 !parse_signed(fields[3], -2000, 2000, vy) ||
-                !parse_signed(fields[4], -3000, 3000, wz)) {
+                !parse_signed(fields[4], -1800, 1800, wz)) {
                 return false;
             }
 
@@ -211,6 +220,9 @@ namespace serial
         const auto vy = rounded_i16(status.velocity.vy_mm_s);
         const auto wz = rounded_i16(
             status.velocity.wz_rad_s * 1800.0f / 3.14159265358979323846f);
+        const auto speed = rounded_i16(std::hypot(
+            status.velocity.vx_mm_s,
+            status.velocity.vy_mm_s));
         const auto a = rounded_i16(status.wheel_rpm.a_rpm);
         const auto b = rounded_i16(status.wheel_rpm.b_rpm);
         const auto c = rounded_i16(status.wheel_rpm.c_rpm);
@@ -219,20 +231,22 @@ namespace serial
         const int written = std::snprintf(
             output,
             capacity,
-            "STA,%u,%ld,%ld,%d,%d,%d,%d,%d,%d,%d,%d,ERR:%s,T:%lu\n",
+            "STA,%u,%ld,%ld,%d,%d,VX:%d,VY:%d,WZ:%d,"
+            "ERR:%s,T:%lu,RPM_A:%d,RPM_B:%d,RPM_C:%d,RPM_D:%d\r\n",
             static_cast<unsigned>(status.sequence),
             static_cast<long>(status.pose.x_mm),
             static_cast<long>(status.pose.y_mm),
             static_cast<int>(status.pose.yaw_deci_deg),
+            static_cast<int>(speed),
             static_cast<int>(vx),
             static_cast<int>(vy),
             static_cast<int>(wz),
+            error_name(status.error),
+            static_cast<unsigned long>(status.tick_ms),
             static_cast<int>(a),
             static_cast<int>(b),
             static_cast<int>(c),
-            static_cast<int>(d),
-            error_name(status.error),
-            static_cast<unsigned long>(status.tick_ms));
+            static_cast<int>(d));
 
         if (written < 0 ||
             static_cast<std::size_t>(written) >= capacity ||

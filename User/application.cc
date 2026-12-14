@@ -33,7 +33,7 @@ namespace
     constexpr std::uint32_t ImuSamplePeriodMs = 20;
     constexpr std::uint32_t ControlPeriodMs = 10;
     constexpr std::uint32_t DisplayRefreshMs = 200;
-    constexpr std::uint32_t StatusPeriodMs = 200;
+    constexpr std::uint32_t StatusPeriodMs = 100;
     constexpr std::uint32_t CommandTimeoutMs = 500;
 
     Oled oled;
@@ -61,7 +61,6 @@ namespace
     std::uint32_t last_control_update = 0;
     std::uint32_t last_command_update = 0;
     std::uint16_t last_command_sequence = 0;
-    bool sequence_valid = false;
     bool gyro_ready = false;
     bool controls_ready = false;
     bool command_active = false;
@@ -149,24 +148,17 @@ namespace
         };
     }
 
-    bool sequence_is_newer(std::uint16_t sequence)
-    {
-        if (!sequence_valid) return true;
-        return static_cast<std::int16_t>(
-                   static_cast<std::uint16_t>(sequence - last_command_sequence)) >
-               0;
-    }
-
     void remember_command(std::uint16_t sequence)
     {
         last_command_sequence = sequence;
-        sequence_valid = true;
     }
 
     void handle_command(const serial::Command &command, std::uint32_t now)
     {
         if (command.kind == serial::CommandKind::stop) {
-            remember_command(command.sequence);
+            if (command.sequence_present) {
+                remember_command(command.sequence);
+            }
             command_timeout = false;
             halt_motion();
             return;
@@ -185,8 +177,6 @@ namespace
             return;
         }
 
-        if (!sequence_is_newer(command.sequence)) return;
-
         remember_command(command.sequence);
         last_command_update = now;
         command_timeout = false;
@@ -202,6 +192,12 @@ namespace
             static_cast<float>(command.wz_deci_deg_s) *
                 0.1f * Pi / 180.0f,
         };
+        if (command.vx_mm_s == 0 &&
+            command.vy_mm_s == 0 &&
+            command.wz_deci_deg_s == 0) {
+            halt_motion();
+            return;
+        }
         command_active = true;
     }
 
@@ -338,7 +334,7 @@ namespace
         serial::Status status{};
         status.sequence = last_command_sequence;
         status.pose = odometry_estimator.pose();
-        status.velocity = odometry_estimator.velocity();
+        status.velocity = body_target;
         status.wheel_rpm = measured_wheel_rpm();
         status.error = active_error();
         status.tick_ms = now;

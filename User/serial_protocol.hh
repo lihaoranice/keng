@@ -18,6 +18,7 @@ namespace serial
 
     struct Command {
         CommandKind kind = CommandKind::stop;
+        bool sequence_present = false;
         std::uint16_t sequence = 0;
         std::int16_t vx_mm_s = 0;
         std::int16_t vy_mm_s = 0;
