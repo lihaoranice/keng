@@ -185,7 +185,21 @@ ORIGIN,<seq>,<x>,<y>,<yaw>\n
 ORIGIN,1286,150,150,0
 ```
 
-### 6.3 状态遥测
+### 6.3 单电机台架测试
+
+```text
+MOTOR,<wheel>,<rpm>\n
+```
+
+- `wheel` 为 `A/B/C/D/ALL`；
+- `rpm` 为 `-100` 到 `100`；
+- 例如 `MOTOR,A,10` 只驱动 A 轮，`MOTOR,ALL,0` 立即停车；
+- 绕过麦轮运动学和 `R/Lx/Ly` 标定，但仍经过单轮闭环、编码器堵转检测；
+- 命令保持 2 秒，期间重复发送可续期；超过 2 秒自动停车并报告
+  `CMD_TIMEOUT`；
+- 收到 `STOP`、零速度 `MOTOR` 或正常 `CMD` 会退出测试模式。
+
+### 6.4 状态遥测
 
 ```text
 STA,<seq>,<x>,<y>,<yaw>,<v>[,VX:<vx>,VY:<vy>,WZ:<wz>]\n

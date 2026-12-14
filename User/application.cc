@@ -35,6 +35,7 @@ namespace
     constexpr std::uint32_t DisplayRefreshMs = 200;
     constexpr std::uint32_t StatusPeriodMs = 100;
     constexpr std::uint32_t CommandTimeoutMs = 500;
+    constexpr std::uint32_t MotorTestTimeoutMs = 2000;
 
     Oled oled;
     imu::Icm20948HalTransport imu_transport;
@@ -64,6 +65,7 @@ namespace
     bool gyro_ready = false;
     bool controls_ready = false;
     bool command_active = false;
+    bool motor_test_active = false;
     bool command_timeout = false;
     bool encoder_fault = false;
     bool imu_fault = false;
@@ -71,6 +73,9 @@ namespace
     imu::DeviceType imu_device = imu::DeviceType::unknown;
     chassis::Velocity body_target{};
     chassis::WheelRpm active_wheel_target{};
+    std::uint8_t motor_test_mask = 0;
+    float motor_test_rpm = 0.0f;
+    std::uint32_t last_motor_test_update = 0;
     safety::StallDetector stall_detector;
 
     const imu::Sample &active_imu_sample()
@@ -120,6 +125,9 @@ namespace
     void halt_motion()
     {
         command_active = false;
+        motor_test_active = false;
+        motor_test_mask = 0;
+        motor_test_rpm = 0.0f;
         body_target = {};
         active_wheel_target = {};
         stall_detector.reset();
@@ -155,6 +163,27 @@ namespace
 
     void handle_command(const serial::Command &command, std::uint32_t now)
     {
+        if (command.kind == serial::CommandKind::motor_test) {
+            command_timeout = false;
+            halt_motion();
+            if (!controls_ready || encoder_fault || command.motor_rpm == 0) {
+                return;
+            }
+
+            motor_test_active = true;
+            motor_test_mask = command.motor_mask;
+            const float limit =
+                robot::Config.max_wheel_rpm > 0.0f
+                    ? robot::Config.max_wheel_rpm
+                    : 100.0f;
+            motor_test_rpm = std::clamp(
+                static_cast<float>(command.motor_rpm),
+                -limit,
+                limit);
+            last_motor_test_update = now;
+            return;
+        }
+
         if (command.kind == serial::CommandKind::stop) {
             if (command.sequence_present) {
                 remember_command(command.sequence);
@@ -180,6 +209,10 @@ namespace
         remember_command(command.sequence);
         last_command_update = now;
         command_timeout = false;
+
+        if (motor_test_active) {
+            halt_motion();
+        }
 
         if (!motion_configuration_ready()) {
             halt_motion();
@@ -280,11 +313,29 @@ namespace
             halt_motion();
         }
 
+        if (safety::command_timed_out(
+                motor_test_active,
+                now,
+                last_motor_test_update,
+                MotorTestTimeoutMs)) {
+            command_timeout = true;
+            halt_motion();
+        }
+
         if (command_active && !motion_configuration_ready()) {
             halt_motion();
         }
 
-        if (command_active) {
+        if (motor_test_active) {
+            active_wheel_target = {
+                (motor_test_mask & 0x01U) != 0 ? motor_test_rpm : 0.0f,
+                (motor_test_mask & 0x02U) != 0 ? motor_test_rpm : 0.0f,
+                (motor_test_mask & 0x04U) != 0 ? motor_test_rpm : 0.0f,
+                (motor_test_mask & 0x08U) != 0 ? motor_test_rpm : 0.0f,
+            };
+            kinematics_limited = false;
+            set_controller_targets(active_wheel_target);
+        } else if (command_active) {
             bool saturated = false;
             active_wheel_target = chassis::inverse(
                 body_target,
@@ -317,8 +368,9 @@ namespace
     {
         if (encoder_fault) return serial::ErrorCode::encoder_lost;
         if (command_timeout) return serial::ErrorCode::command_timeout;
-        if (!chassis::valid_config(robot::Config) ||
-            (gyro_ready && !heading_estimator.bias_ready())) {
+        if (!motor_test_active &&
+            (!chassis::valid_config(robot::Config) ||
+             (gyro_ready && !heading_estimator.bias_ready()))) {
             return serial::ErrorCode::calibration_required;
         }
         if (imu_fault) return serial::ErrorCode::imu_error;
@@ -502,6 +554,10 @@ namespace application
         if (!finite_velocity(velocity) || !motion_configuration_ready()) {
             halt_motion();
             return;
+        }
+
+        if (motor_test_active) {
+            halt_motion();
         }
 
         const float max_yaw_rad_s =

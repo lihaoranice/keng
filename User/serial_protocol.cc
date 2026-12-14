@@ -159,6 +159,35 @@ namespace serial
             return false;
         }
 
+        if (fields[0] == "MOTOR") {
+            if (field_count != 3) return false;
+
+            std::uint8_t mask = 0;
+            if (fields[1] == "A") {
+                mask = 0x01U;
+            } else if (fields[1] == "B") {
+                mask = 0x02U;
+            } else if (fields[1] == "C") {
+                mask = 0x04U;
+            } else if (fields[1] == "D") {
+                mask = 0x08U;
+            } else if (fields[1] == "ALL") {
+                mask = 0x0FU;
+            } else {
+                return false;
+            }
+
+            std::int64_t rpm = 0;
+            if (!parse_signed(fields[2], -100, 100, rpm)) return false;
+
+            Command parsed{};
+            parsed.kind = CommandKind::motor_test;
+            parsed.motor_mask = mask;
+            parsed.motor_rpm = static_cast<std::int16_t>(rpm);
+            command = parsed;
+            return true;
+        }
+
         std::uint32_t sequence = 0;
         if (!parse_unsigned(fields[1], UINT16_MAX, sequence)) return false;
 

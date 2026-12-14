@@ -41,6 +41,24 @@ namespace
         assert(command.yaw_deci_deg == 905);
     }
 
+    void test_parses_motor_test_command()
+    {
+        serial::Command command{};
+        assert(serial::parse_command("MOTOR,A,10", command));
+        assert(command.kind == serial::CommandKind::motor_test);
+        assert(command.motor_mask == 0x01U);
+        assert(command.motor_rpm == 10);
+
+        assert(serial::parse_command("MOTOR,ALL,-100", command));
+        assert(command.kind == serial::CommandKind::motor_test);
+        assert(command.motor_mask == 0x0FU);
+        assert(command.motor_rpm == -100);
+
+        assert(serial::parse_command("MOTOR,C,0", command));
+        assert(command.motor_mask == 0x04U);
+        assert(command.motor_rpm == 0);
+    }
+
     void test_rejects_bad_ranges_and_fields()
     {
         serial::Command command{};
@@ -54,6 +72,11 @@ namespace
         assert(!serial::parse_command("RUN,1,0,0", command));
         assert(!serial::parse_command("CMD,1,0,0,0,extra", command));
         assert(!serial::parse_command("CMD,1,0,0, 0", command));
+        assert(!serial::parse_command("MOTOR,E,10", command));
+        assert(!serial::parse_command("MOTOR,a,10", command));
+        assert(!serial::parse_command("MOTOR,A,101", command));
+        assert(!serial::parse_command("MOTOR,A,-101", command));
+        assert(!serial::parse_command("MOTOR,A", command));
     }
 
     void test_line_receiver_handles_crlf_and_oversize()
@@ -140,6 +163,7 @@ int main()
 {
     test_parses_motion_command();
     test_parses_stop_and_origin();
+    test_parses_motor_test_command();
     test_rejects_bad_ranges_and_fields();
     test_line_receiver_handles_crlf_and_oversize();
     test_formats_status();

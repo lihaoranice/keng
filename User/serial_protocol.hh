@@ -14,6 +14,7 @@ namespace serial
         motion,
         stop,
         origin,
+        motor_test,
     };
 
     struct Command {
@@ -26,6 +27,8 @@ namespace serial
         std::int32_t x_mm = 0;
         std::int32_t y_mm = 0;
         std::int16_t yaw_deci_deg = 0;
+        std::uint8_t motor_mask = 0;
+        std::int16_t motor_rpm = 0;
     };
 
     enum class ErrorCode : std::uint8_t {
