@@ -12,20 +12,26 @@ namespace robot
         float kd;
     };
 
-    // Four wheels use different motors. Replace each value with its measured
-    // encoder counts per output-shaft revolution.
+    // A/B: JGB37-520, 30:1 gearbox, 11-line Hall encoder, four-edge counting:
+    //      11 * 30 * 4 = 1320 counts per output-shaft revolution.
+    // C/D: JGB-520R80-12, 90:1 gearbox, 11-line Hall encoder, four-edge
+    //      counting: 11 * 90 * 4 = 3960 counts per output-shaft revolution.
+    // Confirm these values with a full-turn count before high-speed operation.
     inline constexpr float EncoderCountsPerOutputRevolution[4] = {
-        3960.0f, // A: JGB37-520, measure and replace
-        3960.0f, // B: JGB37-520, measure and replace
-        3960.0f, // C: JGB37-520R90-12, measure and replace
-        3960.0f, // D: JGB37-520R90-12, measure and replace
+        1320.0f, // A: JGB37-520, 30:1
+        1320.0f, // B: JGB37-520, 30:1
+        3960.0f, // C: JGB-520R80-12, 90:1
+        3960.0f, // D: JGB-520R80-12, 90:1
     };
 
+    // Output-RPM gains differ because A/B are high-speed 330 RPM motors and
+    // C/D are low-speed 90:1 geared motors. A/B use a softer response; C/D
+    // need more startup duty and less integral windup.
     inline constexpr PidParameters PidGains[4] = {
-        {0.10f, 0.10f, 0.0f},
-        {0.10f, 0.10f, 0.0f},
-        {0.10f, 0.10f, 0.0f},
-        {0.10f, 0.10f, 0.0f},
+        {0.06f, 0.03f, 0.0f}, // A: JGB37-520
+        {0.06f, 0.03f, 0.0f}, // B: JGB37-520
+        {0.15f, 0.05f, 0.0f}, // C: JGB-520R80-12
+        {0.15f, 0.05f, 0.0f}, // D: JGB-520R80-12
     };
 
     inline constexpr chassis::WheelLimits MaxWheelRpm{
