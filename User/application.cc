@@ -114,8 +114,9 @@ namespace
     {
         return controls_ready &&
                chassis::valid_config(robot::Config) &&
-               !encoder_fault &&
-               !(gyro_ready && !heading_estimator.bias_ready());
+               (!robot::EnableEncoderStallProtection || !encoder_fault) &&
+               (!robot::BlockMotionDuringImuCalibration ||
+                !(gyro_ready && !heading_estimator.bias_ready()));
     }
 
     float wheel_rpm_limit(std::uint8_t motor)
@@ -180,7 +181,9 @@ namespace
         if (command.kind == serial::CommandKind::motor_test) {
             command_timeout = false;
             halt_motion();
-            if (!controls_ready || encoder_fault || command.motor_rpm == 0) {
+            if (!controls_ready ||
+                (robot::EnableEncoderStallProtection && encoder_fault) ||
+                command.motor_rpm == 0) {
                 return;
             }
 
@@ -291,6 +294,8 @@ namespace
         const chassis::WheelRpm &measured,
         float dt_ms)
     {
+        if (!robot::EnableEncoderStallProtection) return;
+
         if (!encoder_fault &&
             stall_detector.update(
                 active_wheel_target,
@@ -383,11 +388,14 @@ namespace
 
     serial::ErrorCode active_error()
     {
-        if (encoder_fault) return serial::ErrorCode::encoder_lost;
+        if (robot::EnableEncoderStallProtection && encoder_fault) {
+            return serial::ErrorCode::encoder_lost;
+        }
         if (command_timeout) return serial::ErrorCode::command_timeout;
         if (!motor_test_active &&
             (!chassis::valid_config(robot::Config) ||
-             (gyro_ready && !heading_estimator.bias_ready()))) {
+             (robot::BlockMotionDuringImuCalibration &&
+              gyro_ready && !heading_estimator.bias_ready()))) {
             return serial::ErrorCode::calibration_required;
         }
         if (imu_fault) return serial::ErrorCode::imu_error;
@@ -708,7 +716,7 @@ extern "C"
     {
         if (motor > static_cast<uint8_t>(application::MotorId::D) ||
             !controls_ready ||
-            encoder_fault ||
+            (robot::EnableEncoderStallProtection && encoder_fault) ||
             !std::isfinite(rpm)) {
             return 0;
         }

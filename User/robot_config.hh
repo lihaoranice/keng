@@ -50,6 +50,10 @@ namespace robot
 
     inline constexpr float MaxLinearMmS = 2000.0f;
     inline constexpr std::int16_t MaxYawDeciDegS = 1800;
+    // Bench/assignment mode: never latch a wheel fault or block motion while
+    // the IMU is still collecting its startup bias.
+    inline constexpr bool EnableEncoderStallProtection = false;
+    inline constexpr bool BlockMotionDuringImuCalibration = false;
     inline constexpr float MotorSign[4] = {1.0f, 1.0f, -1.0f, -1.0f};
     inline constexpr float EncoderSign[4] = {1.0f, -1.0f, -1.0f, -1.0f};
     inline constexpr std::uint8_t ImuYawAxis = 2;

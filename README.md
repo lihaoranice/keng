@@ -143,6 +143,8 @@ vy = (R / 4) * (-wa + wb - wc + wd)
 | `MaxYawDeciDegS` | `1800` | 180°/s，与上位机协议一致 |
 | `MotorSign[4]` | `1,1,-1,-1` | 逻辑 RPM 到控制器目标方向，并用于把内部测速还原为逻辑方向 |
 | `EncoderSign[4]` | `1,-1,-1,-1` | 编码器内部方向；按实车反馈标定 |
+| `EnableEncoderStallProtection` | `false` | 作业联调模式关闭堵转锁存，轮子故障后不会锁死 |
+| `BlockMotionDuringImuCalibration` | `false` | 上电后 IMU 标定未完成也允许响应运动命令 |
 | `ImuYawAxis` | `2` | 默认使用陀螺仪 Z 轴 |
 | `ImuYawSign` | `1` | 标定后修正航向正负 |
 
