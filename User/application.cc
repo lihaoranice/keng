@@ -55,6 +55,10 @@ namespace
         50);
     odometry::Estimator odometry_estimator(robot::Config);
     serial::LineReceiver line_receiver;
+    // RX bytes arrive across multiple loop() calls, so the partial line must
+    // outlive one pass through the main loop.
+    char serial_line[serial::MaxLineLength + 1]{};
+    std::size_t serial_line_length = 0;
 
     std::uint32_t last_display_update = 0;
     std::uint32_t last_status_update = 0;
@@ -239,22 +243,20 @@ namespace
 
     void process_serial_input(std::uint32_t now)
     {
-        char line[serial::MaxLineLength + 1]{};
-        std::size_t length = 0;
         std::uint8_t byte = 0;
 
         while (uart_transport::read(byte)) {
             if (!line_receiver.push(
                     byte,
-                    line,
+                    serial_line,
                     serial::MaxLineLength,
-                    &length)) {
+                    &serial_line_length)) {
                 continue;
             }
 
-            line[length] = '\0';
+            serial_line[serial_line_length] = '\0';
             serial::Command command{};
-            if (serial::parse_command(line, command)) {
+            if (serial::parse_command(serial_line, command)) {
                 handle_command(command, now);
             }
         }
@@ -558,6 +560,8 @@ namespace application
         active_wheel_target = {};
         stall_detector.reset();
         line_receiver.reset();
+        serial_line_length = 0;
+        serial_line[0] = '\0';
 
         const std::uint32_t now = HAL_GetTick();
         last_display_update = now;
